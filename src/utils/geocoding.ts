@@ -6,6 +6,7 @@ import type {
   ImportedFeatureOption,
 } from '../types/geospatial';
 import { checkWgs84CoordinateBounds } from './geometry';
+import { fetchWithTimeout } from './http';
 
 interface NominatimItem {
   place_id: number;
@@ -40,14 +41,15 @@ export async function searchGeographicSites(
     'accept-language': 'es',
   });
 
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     `https://nominatim.openstreetmap.org/search?${params.toString()}`,
     {
       signal,
       headers: {
         Accept: 'application/json',
       },
-    }
+    },
+    { timeoutMs: 15_000, contextLabel: 'OpenStreetMap Nominatim' }
   );
 
   if (!response.ok) {
@@ -100,14 +102,15 @@ export async function searchVerifiedBoundaries(
     'accept-language': 'es',
   });
 
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     `https://nominatim.openstreetmap.org/search?${params.toString()}`,
     {
       signal,
       headers: {
         Accept: 'application/json',
       },
-    }
+    },
+    { timeoutMs: 18_000, contextLabel: 'OpenStreetMap Nominatim (límites territoriales)' }
   );
 
   if (!response.ok) {
@@ -188,17 +191,17 @@ export async function fetchRemoteGeoJsonEndpoint(
     throw new Error('Solo se admiten endpoints HTTP o HTTPS.');
   }
 
-  let response: Response;
-  try {
-    response = await fetch(parsedUrl.toString(), {
+  const response = await fetchWithTimeout(
+    parsedUrl.toString(),
+    {
       signal,
       headers: { Accept: 'application/geo+json, application/json' },
-    });
-  } catch {
-    throw new Error(
-      'No fue posible conectar con el servicio remoto (posible restricción CORS del servidor institucional o falta de conexión). Como alternativa, descargue la capa oficial e impórtela como Shapefile ZIP o GeoJSON.'
-    );
-  }
+    },
+    {
+      timeoutMs: 25_000,
+      contextLabel: 'el servicio GeoJSON / WFS remoto',
+    }
+  );
 
   if (!response.ok) {
     throw new Error(

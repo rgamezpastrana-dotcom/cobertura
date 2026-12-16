@@ -67,6 +67,12 @@ function createAnchorPinIcon(): L.DivIcon {
   });
 }
 
+function createSafeTooltipText(text: string): HTMLElement {
+  const el = document.createElement('span');
+  el.textContent = text;
+  return el;
+}
+
 export function GeoMap() {
   const {
     activeModuleId,
@@ -593,7 +599,9 @@ export function GeoMap() {
     }).addTo(map);
 
     marker.bindTooltip(
-      `${anchorPoint.label} (${anchorPoint.lat.toFixed(4)}°, ${anchorPoint.lng.toFixed(4)}°)`,
+      createSafeTooltipText(
+        `${anchorPoint.label} (${anchorPoint.lat.toFixed(4)}°, ${anchorPoint.lng.toFixed(4)}°)`
+      ),
       {
         direction: 'top',
         offset: [0, -10],
@@ -758,9 +766,11 @@ export function GeoMap() {
     ).addTo(map);
 
     marker.bindTooltip(
-      pointQueryResult.classDef
-        ? `${pointQueryResult.classDef.nameEs} (código ${pointQueryResult.rawCode})`
-        : 'Sin clasificación (NoData)',
+      createSafeTooltipText(
+        pointQueryResult.classDef
+          ? `${pointQueryResult.classDef.nameEs} (código ${pointQueryResult.rawCode})`
+          : 'Sin clasificación (NoData)'
+      ),
       { direction: 'top', offset: [0, -8] }
     );
 
@@ -873,7 +883,9 @@ export function GeoMap() {
         const phaseText =
           p.successionPhase !== 'No aplica' ? ` · ${p.successionPhase}` : '';
         layer.bindTooltip(
-          `${p.originalName} [${p.originalCode}]${phaseText}`,
+          createSafeTooltipText(
+            `${p.originalName} [${p.originalCode}]${phaseText}`
+          ),
           { sticky: true, direction: 'top', offset: [0, -8] }
         );
         layer.on('click', (ev: L.LeafletMouseEvent) => {

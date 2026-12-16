@@ -12,6 +12,11 @@ import {
 } from './analysisService';
 import type { RasterSnapshot } from '../types/analysis';
 import type { InegiVectorFeature } from '../types/mexicoVegetation';
+import {
+  fetchWithTimeout,
+  RASTER_HTTP_TIMEOUT_MS,
+  validateHttpUrl,
+} from '../utils/http';
 import type {
   SingleDateSpectralIndexId,
   SpectralAreaStats,
@@ -49,7 +54,14 @@ async function getS2SasToken(signal?: AbortSignal): Promise<string> {
   if (cachedS2Sas && Date.now() < cachedS2Sas.expiresAt) {
     return cachedS2Sas.token;
   }
-  const res = await fetch(S2_SAS_TOKEN_URL, { signal });
+  const res = await fetchWithTimeout(
+    S2_SAS_TOKEN_URL,
+    { signal },
+    {
+      timeoutMs: 18_000,
+      contextLabel: 'Microsoft Planetary Computer (token SAS Sentinel-2)',
+    }
+  );
   if (!res.ok) {
     throw new Error(
       `No se pudo obtener el token público de lectura COG de Sentinel-2 L2A (HTTP ${res.status}).`
@@ -190,7 +202,14 @@ export async function checkSentinel2StacAvailability(params: {
     limit: '50',
   });
 
-  const res = await fetch(`${S2_STAC_ITEMS_URL}?${query.toString()}`, { signal });
+  const res = await fetchWithTimeout(
+    `${S2_STAC_ITEMS_URL}?${query.toString()}`,
+    { signal },
+    {
+      timeoutMs: 20_000,
+      contextLabel: 'catálogo STAC Sentinel-2 L2A',
+    }
+  );
   if (!res.ok) {
     throw new Error(
       `No se pudo consultar el catálogo STAC de Sentinel-2 L2A (HTTP ${res.status}).`
@@ -294,7 +313,14 @@ export async function fetchSentinel2StacComposite(params: {
   });
 
   const [stacRes, sasToken] = await Promise.all([
-    fetch(`${S2_STAC_ITEMS_URL}?${stacQuery.toString()}`, { signal }),
+    fetchWithTimeout(
+      `${S2_STAC_ITEMS_URL}?${stacQuery.toString()}`,
+      { signal },
+      {
+        timeoutMs: 20_000,
+        contextLabel: 'catálogo STAC Sentinel-2 L2A',
+      }
+    ),
     getS2SasToken(signal),
   ]);
 
@@ -656,7 +682,7 @@ export async function querySpectralGeeBackendAvailability(params: {
   cloudScoreThreshold: number;
   signal?: AbortSignal;
 }): Promise<SpectralAvailabilityInfo> {
-  const base = params.backendUrl.trim().replace(/\/+$/, '');
+  const base = validateHttpUrl(params.backendUrl).replace(/\/+$/, '');
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -664,19 +690,26 @@ export async function querySpectralGeeBackendAvailability(params: {
     headers.Authorization = `Bearer ${params.sessionToken.trim()}`;
   }
 
-  const res = await fetch(`${base}/spectral-indices/availability`, {
-    method: 'POST',
-    headers,
-    signal: params.signal,
-    body: JSON.stringify({
-      collection: 'COPERNICUS/S2_SR_HARMONIZED',
-      cloudMaskProduct: 'GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED',
-      cloudScoreThreshold: params.cloudScoreThreshold,
-      startDate: params.startDate,
-      endDate: params.endDate,
-      geometry: params.studyAreaFeature.geometry,
-    }),
-  });
+  const res = await fetchWithTimeout(
+    `${base}/spectral-indices/availability`,
+    {
+      method: 'POST',
+      headers,
+      signal: params.signal,
+      body: JSON.stringify({
+        collection: 'COPERNICUS/S2_SR_HARMONIZED',
+        cloudMaskProduct: 'GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED',
+        cloudScoreThreshold: params.cloudScoreThreshold,
+        startDate: params.startDate,
+        endDate: params.endDate,
+        geometry: params.studyAreaFeature.geometry,
+      }),
+    },
+    {
+      timeoutMs: 25_000,
+      contextLabel: 'el backend autorizado de Earth Engine (disponibilidad Sentinel-2)',
+    }
+  );
 
   if (!res.ok) {
     throw new Error(
@@ -723,7 +756,7 @@ export async function requestSpectralGeeBackendComposite(params: {
   cloudScoreThreshold: number;
   signal?: AbortSignal;
 }): Promise<SpectralRasterLayer> {
-  const base = params.backendUrl.trim().replace(/\/+$/, '');
+  const base = validateHttpUrl(params.backendUrl).replace(/\/+$/, '');
   const def = SPECTRAL_INDEX_MAP[params.indexId];
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -732,26 +765,33 @@ export async function requestSpectralGeeBackendComposite(params: {
     headers.Authorization = `Bearer ${params.sessionToken.trim()}`;
   }
 
-  const res = await fetch(`${base}/spectral-indices/composite`, {
-    method: 'POST',
-    headers,
-    signal: params.signal,
-    body: JSON.stringify({
-      collection: 'COPERNICUS/S2_SR_HARMONIZED',
-      cloudMaskProduct: 'GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED',
-      cloudScoreThreshold: params.cloudScoreThreshold,
-      indexId: params.indexId,
-      scaleMeters: def.effectiveResolutionM,
-      reducer: params.reducer,
-      startDate: params.startDate,
-      endDate: params.endDate,
-      preStartDate: params.preStartDate,
-      preEndDate: params.preEndDate,
-      postStartDate: params.postStartDate,
-      postEndDate: params.postEndDate,
-      geometry: params.studyAreaFeature.geometry,
-    }),
-  });
+  const res = await fetchWithTimeout(
+    `${base}/spectral-indices/composite`,
+    {
+      method: 'POST',
+      headers,
+      signal: params.signal,
+      body: JSON.stringify({
+        collection: 'COPERNICUS/S2_SR_HARMONIZED',
+        cloudMaskProduct: 'GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED',
+        cloudScoreThreshold: params.cloudScoreThreshold,
+        indexId: params.indexId,
+        scaleMeters: def.effectiveResolutionM,
+        reducer: params.reducer,
+        startDate: params.startDate,
+        endDate: params.endDate,
+        preStartDate: params.preStartDate,
+        preEndDate: params.preEndDate,
+        postStartDate: params.postStartDate,
+        postEndDate: params.postEndDate,
+        geometry: params.studyAreaFeature.geometry,
+      }),
+    },
+    {
+      timeoutMs: RASTER_HTTP_TIMEOUT_MS,
+      contextLabel: 'el backend autorizado de Earth Engine (composición espectral)',
+    }
+  );
 
   if (!res.ok) {
     throw new Error(

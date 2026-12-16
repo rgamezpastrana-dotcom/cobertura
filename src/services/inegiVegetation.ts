@@ -18,6 +18,7 @@ import {
   MEXICAN_ENTITIES,
   resolveGeneralizedGroup,
 } from '../config/inegiCatalog';
+import { fetchWithTimeout, RASTER_HTTP_TIMEOUT_MS, validateHttpUrl } from '../utils/http';
 import type {
   HomologationRule,
   InegiAnalysisStats,
@@ -603,7 +604,14 @@ export async function fetchExternalInegiVector(params: {
       );
     }
   } else {
-    const res = await fetch(trimmedUrl, { signal });
+    const res = await fetchWithTimeout(
+      validateHttpUrl(trimmedUrl),
+      { signal },
+      {
+        timeoutMs: RASTER_HTTP_TIMEOUT_MS,
+        contextLabel: 'el archivo GeoJSON externo de INEGI USyV',
+      }
+    );
     if (!res.ok) {
       throw new Error(
         `El servidor respondió HTTP ${res.status} al solicitar el archivo GeoJSON externo.`
@@ -671,7 +679,14 @@ export async function fetchExternalCatalogManifest(
   manifestUrl: string,
   signal?: AbortSignal
 ): Promise<InegiExternalCatalogEntry[]> {
-  const res = await fetch(manifestUrl.trim(), { signal });
+  const res = await fetchWithTimeout(
+    validateHttpUrl(manifestUrl),
+    { signal },
+    {
+      timeoutMs: 18_000,
+      contextLabel: 'el manifiesto de catálogo externo de INEGI USyV',
+    }
+  );
   if (!res.ok) {
     throw new Error(
       `No se pudo cargar el manifiesto del catálogo (HTTP ${res.status}).`

@@ -7,6 +7,7 @@ import type {
   LandCoverPointQueryResult,
   LandCoverStatsResult,
 } from '../types/landcover';
+import { fetchWithTimeout, RASTER_HTTP_TIMEOUT_MS } from '../utils/http';
 
 export const ESRI_S2_IMAGESERVER_URL =
   'https://ic.imagery1.arcgis.com/arcgis/rest/services/Sentinel2_10m_LandCover/ImageServer';
@@ -65,10 +66,15 @@ export async function fetchEsriServiceMetadata(
   signal?: AbortSignal
 ): Promise<EsriServiceMetadata> {
   const [metaRes, yearsRes] = await Promise.all([
-    fetch(`${ESRI_S2_IMAGESERVER_URL}?f=json`, { signal }),
-    fetch(
+    fetchWithTimeout(
+      `${ESRI_S2_IMAGESERVER_URL}?f=json`,
+      { signal },
+      { timeoutMs: 20_000, contextLabel: 'Esri Sentinel-2 Land Cover ImageServer' }
+    ),
+    fetchWithTimeout(
       `${ESRI_S2_IMAGESERVER_URL}/query?where=Category%3D1&outFields=OBJECTID,Name,Year&orderByFields=Year+ASC&returnGeometry=false&f=json`,
-      { signal }
+      { signal },
+      { timeoutMs: 20_000, contextLabel: 'el catálogo de años de Esri Sentinel-2' }
     ),
   ]);
 
@@ -162,9 +168,11 @@ export async function verifyEsriCatalogYear(
     f: 'json',
   });
 
-  const res = await fetch(`${ESRI_S2_IMAGESERVER_URL}/query?${params.toString()}`, {
-    signal,
-  });
+  const res = await fetchWithTimeout(
+    `${ESRI_S2_IMAGESERVER_URL}/query?${params.toString()}`,
+    { signal },
+    { timeoutMs: 18_000, contextLabel: 'la verificación de año de Esri Sentinel-2' }
+  );
 
   if (!res.ok) {
     return { verifiedYear: null, verifiedRasterName: null, matches: false };
@@ -313,9 +321,11 @@ export async function identifyEsriPoint(params: {
 
   const delta = 0.0005;
   const [idRes, verification] = await Promise.all([
-    fetch(`${ESRI_S2_IMAGESERVER_URL}/identify?${identifyParams.toString()}`, {
-      signal,
-    }),
+    fetchWithTimeout(
+      `${ESRI_S2_IMAGESERVER_URL}/identify?${identifyParams.toString()}`,
+      { signal },
+      { timeoutMs: 18_000, contextLabel: 'Esri ImageServer /identify' }
+    ),
     verifyEsriCatalogYear(
       yearItem.objectId,
       yearItem.year,
@@ -436,7 +446,7 @@ export async function computeEsriAreaStatistics(params: {
     f: 'json',
   });
 
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `${ESRI_S2_IMAGESERVER_URL}/computeStatisticsHistograms`,
     {
       method: 'POST',
@@ -445,6 +455,10 @@ export async function computeEsriAreaStatistics(params: {
       },
       body: formBody.toString(),
       signal,
+    },
+    {
+      timeoutMs: RASTER_HTTP_TIMEOUT_MS,
+      contextLabel: 'Esri ImageServer /computeStatisticsHistograms',
     }
   );
 

@@ -5,8 +5,13 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(({mode}) => {
+  const base =
+    process.env.VITE_BASE_PATH || (mode === 'production' ? './' : '/');
   return {
-    base: mode === 'production' ? './' : '/',
+    base,
+    worker: {
+      format: 'es',
+    },
     plugins: [
       react(),
       tailwindcss(),

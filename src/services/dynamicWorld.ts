@@ -9,6 +9,7 @@ import {
   DYNAMIC_WORLD_CLASS_MAP,
   validObsToRgb,
 } from '../config/dynamicWorld';
+import { fetchWithTimeout, RASTER_HTTP_TIMEOUT_MS } from '../utils/http';
 import type {
   DynamicWorldAvailabilityResult,
   DynamicWorldClassStat,
@@ -1010,17 +1011,24 @@ export async function queryGeeBackendAvailability(params: {
     headers.Authorization = `Bearer ${params.sessionToken.trim()}`;
   }
 
-  const res = await fetch(`${base}/api/dynamic-world/availability`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      collection: 'GOOGLE/DYNAMICWORLD/V1',
-      geometry: params.studyAreaFeature.geometry,
-      startDate: params.startDate,
-      endDate: params.endDate,
-    }),
-    signal: params.signal,
-  });
+  const res = await fetchWithTimeout(
+    `${base}/api/dynamic-world/availability`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        collection: 'GOOGLE/DYNAMICWORLD/V1',
+        geometry: params.studyAreaFeature.geometry,
+        startDate: params.startDate,
+        endDate: params.endDate,
+      }),
+      signal: params.signal,
+    },
+    {
+      timeoutMs: 25_000,
+      contextLabel: 'el backend autorizado de Dynamic World (disponibilidad)',
+    }
+  );
 
   if (!res.ok) {
     throw new Error(
@@ -1074,20 +1082,27 @@ export async function requestGeeBackendComposite(params: {
     headers.Authorization = `Bearer ${params.sessionToken.trim()}`;
   }
 
-  const res = await fetch(`${base}/api/dynamic-world/composite`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      collection: 'GOOGLE/DYNAMICWORLD/V1',
-      geometry: params.studyAreaFeature.geometry,
-      startDate: params.startDate,
-      endDate: params.endDate,
-      compositeMethod: params.compositeMethod,
-      minProbability: params.minProbability,
-      minValidObs: params.minValidObs,
-    }),
-    signal: params.signal,
-  });
+  const res = await fetchWithTimeout(
+    `${base}/api/dynamic-world/composite`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        collection: 'GOOGLE/DYNAMICWORLD/V1',
+        geometry: params.studyAreaFeature.geometry,
+        startDate: params.startDate,
+        endDate: params.endDate,
+        compositeMethod: params.compositeMethod,
+        minProbability: params.minProbability,
+        minValidObs: params.minValidObs,
+      }),
+      signal: params.signal,
+    },
+    {
+      timeoutMs: RASTER_HTTP_TIMEOUT_MS,
+      contextLabel: 'el backend autorizado de Dynamic World (composición)',
+    }
+  );
 
   if (!res.ok) {
     throw new Error(

@@ -39,6 +39,7 @@ import type {
   DynamicWorldTemporalMode,
   DynamicWorldTemporalQuery,
 } from '../types/dynamicWorld';
+import { fetchWithTimeout, validateHttpUrl } from '../utils/http';
 import { useGeoCover } from './GeoCoverContext';
 
 interface DynamicWorldContextValue {
@@ -517,10 +518,21 @@ export function DynamicWorldProvider({
 
   const importPublicCsvUrl = useCallback(
     async (url: string, periodLabel?: string) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
       setIsImporting(true);
       setImportError(null);
       try {
-        const res = await fetch(url.trim());
+        const safeUrl = validateHttpUrl(url);
+        const res = await fetchWithTimeout(
+          safeUrl,
+          { signal: controller.signal },
+          {
+            timeoutMs: 20_000,
+            contextLabel: 'el archivo CSV público de Dynamic World',
+          }
+        );
         if (!res.ok) {
           throw new Error(
             `El servidor público respondió HTTP ${res.status} al descargar el CSV.`
@@ -530,10 +542,11 @@ export function DynamicWorldProvider({
         const record = parseDynamicWorldCsv(
           text,
           periodLabel?.trim() || resolvedPeriod.label,
-          url.trim()
+          safeUrl
         );
         registerCsvRecord(record);
       } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
         setImportError(
           err instanceof Error
             ? err.message

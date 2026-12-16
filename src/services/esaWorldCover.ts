@@ -13,6 +13,7 @@ import type {
   WorldCoverTileInfo,
   WorldCoverYear,
 } from '../types/landcover';
+import { fetchWithTimeout } from '../utils/http';
 import { MASKED_PIXEL_VALUE } from '../utils/rasterRender';
 
 export const ESA_WORLDCOVER_DOCS_URL = 'https://esa-worldcover.org/en/data-access';
@@ -119,7 +120,14 @@ async function getPlanetaryComputerSasToken(signal?: AbortSignal): Promise<strin
     return cachedSasToken.token;
   }
 
-  const res = await fetch(PLANETARY_COMPUTER_SAS_URL, { signal });
+  const res = await fetchWithTimeout(
+    PLANETARY_COMPUTER_SAS_URL,
+    { signal },
+    {
+      timeoutMs: 18_000,
+      contextLabel: 'Microsoft Planetary Computer (token SAS de ESA WorldCover)',
+    }
+  );
   if (!res.ok) {
     throw new Error(
       `No se pudo obtener el token público de lectura COG de ESA WorldCover (HTTP ${res.status}).`
@@ -168,9 +176,14 @@ async function resolveStacCogUrls(
     limit: '50',
   });
 
-  const res = await fetch(`${PLANETARY_COMPUTER_STAC_URL}?${params.toString()}`, {
-    signal,
-  });
+  const res = await fetchWithTimeout(
+    `${PLANETARY_COMPUTER_STAC_URL}?${params.toString()}`,
+    { signal },
+    {
+      timeoutMs: 20_000,
+      contextLabel: 'catálogo STAC de ESA WorldCover',
+    }
+  );
 
   if (!res.ok) {
     throw new Error(

@@ -5,6 +5,7 @@ import { ESRI_S2_CLASSES, ESRI_S2_CLASS_MAP } from '../config/landcoverClasses';
 import { ESRI_S2_IMAGESERVER_URL } from './esriLandCover';
 import type { EsriYearCatalogItem } from '../types/landcover';
 import type { RasterSnapshot } from '../types/analysis';
+import { fetchWithTimeout, RASTER_HTTP_TIMEOUT_MS } from '../utils/http';
 
 const NODATA = 65535;
 const TARGET_MAX_DIM = 360;
@@ -60,7 +61,14 @@ export async function fetchEsriRawCategoricalSnapshot(params: {
   });
 
   const url = `${ESRI_S2_IMAGESERVER_URL}/exportImage?${query.toString()}`;
-  const res = await fetch(url, { signal });
+  const res = await fetchWithTimeout(
+    url,
+    { signal },
+    {
+      timeoutMs: RASTER_HTTP_TIMEOUT_MS,
+      contextLabel: `Esri Sentinel-2 ${yearItem.year} (exportImage GeoTIFF)`,
+    }
+  );
   if (!res.ok) {
     throw new Error(
       `No se pudo recuperar el GeoTIFF categórico de Esri para ${yearItem.year} (HTTP ${res.status}).`

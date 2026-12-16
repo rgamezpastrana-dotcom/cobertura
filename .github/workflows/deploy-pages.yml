@@ -1,3 +1,4 @@
+
 name: Compilar y desplegar GeoCOVER en GitHub Pages
 
 on:
@@ -19,6 +20,7 @@ jobs:
   build:
     name: Verificar, probar y compilar
     runs-on: ubuntu-latest
+
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
@@ -27,15 +29,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Instalar dependencias
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
-      - name: Verificación de tipos TypeScript
+      - name: Verificacion de tipos TypeScript
         run: npm run lint
 
-      - name: Pruebas científicas automatizadas
+      - name: Pruebas cientificas automatizadas
         run: npm test
 
       - name: Configurar GitHub Pages
@@ -55,12 +56,12 @@ jobs:
             echo "base=/${REPO_NAME}/" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Compilar aplicación estática de producción
+      - name: Compilar aplicacion estatica de produccion
         env:
           VITE_BASE_PATH: ${{ steps.basepath.outputs.base }}
         run: npm run build
 
-      - name: Crear archivo .nojekyll para preservar todos los recursos estáticos
+      - name: Crear archivo nojekyll
         run: touch dist/.nojekyll
 
       - name: Subir artefacto de GitHub Pages
@@ -75,7 +76,8 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     needs: build
+
     steps:
-      - name: Publicar sitio estático
+      - name: Publicar sitio estatico
         id: deployment
         uses: actions/deploy-pages@v4

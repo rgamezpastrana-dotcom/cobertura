@@ -1,0 +1,6 @@
+{
+  "name": "GeoCOVER",
+  "description": "Aplicación web geoespacial para el estudio de la vegetación, uso del suelo y dinámica de la cobertura terrestre.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

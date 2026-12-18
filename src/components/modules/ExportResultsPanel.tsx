@@ -98,6 +98,9 @@ export function ExportResultsPanel() {
     chartInventory,
     availableCsvKinds,
     hasAnyTabularData,
+    availableAoiReportSnapshots,
+    hasValidAoiReportData,
+    openAoiReportModal,
     exportCategoricalGeoTiff,
     exportSpectralGeoTiff,
     exportStudyAreaGeoJson,
@@ -481,13 +484,46 @@ export function ExportResultsPanel() {
         </div>
       )}
 
-      {/* TAB 4: 11-SECTION SCIENTIFIC REPORT READINESS */}
+      {/* TAB 4: SCIENTIFIC AOI PDF REPORT + 11-SECTION SESSION REPORT */}
       {activeTab === 'report' && (
         <div className="space-y-3.5">
+          {/* Dedicated Scientific & Cartographic AOI PDF Report Card */}
+          <div className="border border-[#1B4332]/40 bg-[#F2F7F4] p-3 space-y-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xs font-semibold text-[#1B4332]">
+                Informe científico y cartográfico del AOI
+              </span>
+              <span className="font-mono text-[10px] font-semibold text-[#1B4332]">
+                {availableAoiReportSnapshots.length} módulo(s)
+              </span>
+            </div>
+            <p className="text-[11px] leading-snug text-[#4B5D51]">
+              Incluye portada académica, ficha completa del AOI, mapa temático
+              recortado (150/300/600 dpi) con mapa de localización nacional,
+              gráficas vectoriales, tabla multipágina de superficies,
+              interpretación determinista, metodología y fuentes.
+            </p>
+            <button
+              type="button"
+              disabled={!hasValidAoiReportData || progress.active}
+              onClick={() => openAoiReportModal()}
+              className="flex w-full items-center justify-center gap-1.5 bg-[#1B4332] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#2D6A4F] disabled:cursor-not-allowed disabled:bg-[#C6D2C9] disabled:text-[#5B6B60]"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              <span>Generar informe PDF del AOI</span>
+            </button>
+            {!hasValidAoiReportData && (
+              <p className="text-[10px] leading-snug text-[#6C7D72]">
+                Requiere resultados espaciales válidos del AOI (polígonos
+                vectoriales del Módulo 2 o estadísticas calculadas del Módulo 5).
+              </p>
+            )}
+          </div>
+
           <div className="border border-[#D6DFD8] bg-[#FAFBF9] p-3">
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-xs font-semibold text-[#17231B]">
-                Cobertura de secciones del informe
+                Informe integral de sesión (11 secciones)
               </span>
               <span className="font-mono text-xs font-semibold tabular-nums text-[#1B4332]">
                 {readyReportSections} / 11

@@ -37,7 +37,22 @@ import type {
   SpectralRenderedOverlay,
 } from '../types/spectral';
 import { canvasToDpiPngBlob } from '../utils/pngDpi';
+import {
+  formatCategoryLabelWithCode,
+  isOfficialThematicCode,
+} from '../utils/thematicCode';
 import { RASTER_NODATA } from './analysisService';
+import {
+  ADMINISTRATIVE_BOUNDARY_SYMBOLOGY,
+  dissolveMunicipalitiesIntoStateBoundaries,
+  fetchInegiMunicipalitiesForEntities,
+  fetchInegiOfficialStatesForEntities,
+  findOfficialIntersectingStates,
+  findOfficialStatesInBbox,
+  isPointInMexicoExtent,
+  type DissolvedStateBoundary,
+  type InegiMunicipalityFeature,
+} from './aoiReportCartography';
 
 export const PAPER_SPECS: Record<PaperSize, PaperDimensionSpec> = {
   a4: { id: 'a4', label: 'A4 (210 × 297 mm)', widthMm: 210, heightMm: 297 },
@@ -253,7 +268,12 @@ function resolveLegendForChoice(
         const g = INEGI_GENERALIZED_GROUP_MAP[gId];
         if (g && !seen.has(g.nameEs)) seen.set(g.nameEs, g.color);
       } else {
-        const label = `${p.originalName} [${p.originalCode}]`;
+        const label = formatCategoryLabelWithCode(
+          p.originalName,
+          p.originalCode,
+          isOfficialThematicCode(p.originalCode),
+          'suffix'
+        );
         if (!seen.has(label)) {
           seen.set(
             label,
@@ -389,7 +409,12 @@ function resolveLegendForChoice(
   return {
     kind: 'discrete',
     title: 'Elementos vectoriales',
-    items: [{ color: '#1B4332', label: 'Límite del área de estudio (WGS84)' }],
+    items: [
+      {
+        color: ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.aoi.hex,
+        label: 'Límite del área de estudio (WGS84)',
+      },
+    ],
   };
 }
 
@@ -431,10 +456,20 @@ export async function composeCartographicMapCanvasBlob(params: {
   config: CartographicLayoutConfig;
   choice: MapLayerChoice;
   bundle: CartographicDataBundle;
+  overrideMunicipalities?: InegiMunicipalityFeature[];
+  disableExternalBoundaryFetch?: boolean;
   onProgress?: (stage: string, percent: number) => void;
   signal?: AbortSignal;
 }): Promise<{ blob: Blob; dims: VerifiedOutputDimensions }> {
-  const { config, choice, bundle, onProgress, signal } = params;
+  const {
+    config,
+    choice,
+    bundle,
+    overrideMunicipalities,
+    disableExternalBoundaryFetch = false,
+    onProgress,
+    signal,
+  } = params;
   const dims = computeVerifiedOutputDimensions(
     config.paperSize,
     config.orientation,
@@ -462,6 +497,7 @@ export async function composeCartographicMapCanvasBlob(params: {
     const W = dims.widthPx;
     const H = dims.heightPx;
     const S = dims.dpi / 150; // 1.0 at 150 dpi, 2.0 at 300 dpi
+    const ptToPx = dims.dpi / 72; // Exact typographic point-to-pixel ratio at export DPI
     const isLandscape = config.orientation === 'landscape';
 
     // 1. Paper white canvas + outer neatline
@@ -533,7 +569,7 @@ export async function composeCartographicMapCanvasBlob(params: {
     ctx.fillStyle = '#6C7D72';
     ctx.font = `400 ${Math.round(10 * S)}px "IBM Plex Mono", monospace`;
     ctx.fillText(
-      `${dims.dpi} dpi · ${config.paperSize === 'a4' ? 'A4' : 'Carta'}`,
+      `${config.paperSize === 'a4' ? 'A4' : 'Carta'}`,
       innerX + innerW - pad,
       innerY + Math.round(35 * S)
     );
@@ -636,7 +672,70 @@ export async function composeCartographicMapCanvasBlob(params: {
     ctx.fillStyle = '#F7F9F7';
     ctx.fillRect(frameX, frameY, frameW, frameH);
 
-    // Clip to map frame for layers + graticule
+    // Resolve official INEGI Marco Geoestadístico municipal & coincident dissolved state boundaries
+    const viewBounds: [number, number, number, number] = [viewW, viewS, viewE, viewN];
+    const centerLng = (viewW + viewE) / 2;
+    const centerLat = (viewS + viewN) / 2;
+    const visibleStates = findOfficialStatesInBbox(viewBounds);
+    const intersectedStates = bundle.studyAreaFeature
+      ? findOfficialIntersectingStates(bundle.studyAreaFeature)
+      : [];
+    const extentInMexico =
+      visibleStates.length > 0 ||
+      intersectedStates.length > 0 ||
+      isPointInMexicoExtent(centerLng, centerLat);
+
+    let exportMunicipalities: InegiMunicipalityFeature[] = [];
+    let exportDissolvedStates: DissolvedStateBoundary[] = [];
+    if (overrideMunicipalities && overrideMunicipalities.length > 0) {
+      exportMunicipalities = overrideMunicipalities;
+      exportDissolvedStates = dissolveMunicipalitiesIntoStateBoundaries(
+        exportMunicipalities,
+        viewBounds
+      );
+    } else if (extentInMexico) {
+      const entityClaves = Array.from(
+        new Set([
+          ...intersectedStates.map((s) => s.properties.cve_ent),
+          ...visibleStates.map((s) => s.properties.cve_ent),
+        ])
+      ).slice(0, 6);
+      if (entityClaves.length > 0) {
+        const [munRes, stateRes] = await Promise.all([
+          fetchInegiMunicipalitiesForEntities({
+            entityClaves,
+            disableExternalFetch: disableExternalBoundaryFetch,
+            signal,
+          }),
+          fetchInegiOfficialStatesForEntities({
+            entityClaves,
+            disableExternalFetch: disableExternalBoundaryFetch,
+            signal,
+          }),
+        ]);
+        exportMunicipalities = munRes.municipalities;
+        const stateMap = new Map<string, DissolvedStateBoundary>();
+        for (const st of stateRes.states) {
+          stateMap.set(st.cve_ent, st);
+        }
+        if (exportMunicipalities.length > 0) {
+          const missingMuns = exportMunicipalities.filter(
+            (m) => !stateMap.has(m.cve_ent)
+          );
+          if (missingMuns.length > 0) {
+            for (const st of dissolveMunicipalitiesIntoStateBoundaries(
+              missingMuns,
+              viewBounds
+            )) {
+              stateMap.set(st.cve_ent, st);
+            }
+          }
+        }
+        exportDissolvedStates = Array.from(stateMap.values());
+      }
+    }
+
+    // Clip to map frame for layers + administrative boundaries + graticule
     ctx.save();
     ctx.beginPath();
     ctx.rect(frameX, frameY, frameW, frameH);
@@ -669,6 +768,23 @@ export async function composeCartographicMapCanvasBlob(params: {
       choice.kind === 'inegi-vector' &&
       bundle.inegiVisibleFeatures.length > 0
     ) {
+      ctx.save();
+      if (bundle.studyAreaFeature && bundle.inegiDataset?.clippedToStudyArea) {
+        ctx.beginPath();
+        if (bundle.studyAreaFeature.geometry.type === 'Polygon') {
+          drawPolygonCoords(
+            ctx,
+            bundle.studyAreaFeature.geometry.coordinates,
+            project
+          );
+        } else {
+          for (const poly of bundle.studyAreaFeature.geometry.coordinates) {
+            drawPolygonCoords(ctx, poly, project);
+          }
+        }
+        ctx.clip('evenodd');
+      }
+
       for (const f of bundle.inegiVisibleFeatures) {
         const p = f.properties;
         const fillColor =
@@ -688,22 +804,24 @@ export async function composeCartographicMapCanvasBlob(params: {
                 bundle.inegiHomologationRules
               );
 
-        ctx.beginPath();
-        if (f.geometry.type === 'Polygon') {
-          drawPolygonCoords(ctx, f.geometry.coordinates, project);
-        } else {
-          for (const poly of f.geometry.coordinates) {
-            drawPolygonCoords(ctx, poly, project);
-          }
+        const parts =
+          f.geometry.type === 'Polygon'
+            ? [f.geometry.coordinates]
+            : f.geometry.coordinates;
+
+        for (const polyRings of parts) {
+          ctx.beginPath();
+          drawPolygonCoords(ctx, polyRings, project);
+          ctx.fillStyle = fillColor;
+          ctx.globalAlpha = 0.85;
+          ctx.fill('evenodd');
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = '#26382D';
+          ctx.lineWidth = Math.max(0.5, 0.7 * S);
+          ctx.stroke();
         }
-        ctx.fillStyle = fillColor;
-        ctx.globalAlpha = 0.85;
-        ctx.fill();
-        ctx.globalAlpha = 1;
-        ctx.strokeStyle = '#26382D';
-        ctx.lineWidth = Math.max(0.5, 0.7 * S);
-        ctx.stroke();
       }
+      ctx.restore();
     } else if (choice.kind === 'dynamic-world' && bundle.dwOverlay?.dataUrl) {
       await drawOverlayBounds(bundle.dwOverlay.dataUrl, bundle.dwOverlay.bounds);
     } else if (
@@ -762,8 +880,80 @@ export async function composeCartographicMapCanvasBlob(params: {
     }
     ctx.setLineDash([]);
 
-    // Draw Study Area Vector Boundary on top
+    // 3. Draw official INEGI municipal boundaries ABOVE thematic polygons (visible inside & outside AOI)
+    //    Continuous solid line, #8C969C, 0.6 pt, 100% opacity, no fill
+    if (exportMunicipalities.length > 0) {
+      ctx.save();
+      ctx.setLineDash([]);
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.municipal.rgbaCanvas;
+      ctx.lineWidth = Math.max(
+        0.6,
+        ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.municipal.widthPt * ptToPx
+      );
+      for (const mun of exportMunicipalities) {
+        if (
+          mun.bbox[2] < viewW ||
+          mun.bbox[0] > viewE ||
+          mun.bbox[3] < viewS ||
+          mun.bbox[1] > viewN
+        ) {
+          continue;
+        }
+        const parts =
+          mun.geometry.type === 'Polygon'
+            ? [mun.geometry.coordinates]
+            : mun.geometry.coordinates;
+        ctx.beginPath();
+        for (const rings of parts) {
+          drawPolygonCoords(ctx, rings, project);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 4. Draw official INEGI state boundaries ABOVE municipal boundaries (visible inside & outside AOI)
+    //    Continuous solid line, #475A60, 1.2 pt, 100% opacity, no fill
+    if (exportDissolvedStates.length > 0) {
+      ctx.save();
+      ctx.setLineDash([]);
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.state.rgbaCanvas;
+      ctx.lineWidth = Math.max(
+        1.0,
+        ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.state.widthPt * ptToPx
+      );
+      for (const st of exportDissolvedStates) {
+        if (
+          st.bbox[2] < viewW ||
+          st.bbox[0] > viewE ||
+          st.bbox[3] < viewS ||
+          st.bbox[1] > viewN
+        ) {
+          continue;
+        }
+        const parts =
+          st.geometry.type === 'Polygon'
+            ? [st.geometry.coordinates]
+            : st.geometry.coordinates;
+        ctx.beginPath();
+        for (const rings of parts) {
+          drawPolygonCoords(ctx, rings, project);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 5. Draw Study Area Vector Boundary on top (1.2 pt continuous dark red #B52B27, top visual hierarchy)
     if (bundle.studyAreaFeature) {
+      ctx.save();
+      ctx.setLineDash([]);
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
       ctx.beginPath();
       if (bundle.studyAreaFeature.geometry.type === 'Polygon') {
         drawPolygonCoords(ctx, bundle.studyAreaFeature.geometry.coordinates, project);
@@ -773,12 +963,22 @@ export async function composeCartographicMapCanvasBlob(params: {
         }
       }
       if (choice.kind === 'study-area-only') {
-        ctx.fillStyle = 'rgba(64, 145, 108, 0.24)';
-        ctx.fill();
+        ctx.fillStyle = 'rgba(181, 43, 39, 0.14)';
+        ctx.fill('evenodd');
       }
-      ctx.strokeStyle = '#1B4332';
-      ctx.lineWidth = Math.max(1.8, 2.4 * S);
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = Math.max(
+        2.0,
+        ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.aoi.haloWidthPt * ptToPx
+      );
       ctx.stroke();
+      ctx.strokeStyle = ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.aoi.hex;
+      ctx.lineWidth = Math.max(
+        1.3,
+        ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.aoi.widthPt * ptToPx
+      );
+      ctx.stroke();
+      ctx.restore();
     }
 
     // North Arrow (top-right inside map frame)
@@ -1012,10 +1212,15 @@ export async function composeCartographicMapCanvasBlob(params: {
         }
       }
 
-      // Study Area symbol row
+      // Study Area & Administrative Boundary symbol rows
       const sw = Math.round(13 * S);
-      ctx.strokeStyle = '#1B4332';
-      ctx.lineWidth = Math.max(1.5, 2 * S);
+      ctx.save();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.aoi.hex;
+      ctx.lineWidth = Math.max(
+        1.4,
+        ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.aoi.widthPt * ptToPx
+      );
       ctx.strokeRect(sideX + sPad, curY + Math.round(2 * S), sw, sw);
       ctx.fillStyle = '#17231B';
       ctx.font = `500 ${Math.round(10.5 * S)}px "Public Sans", sans-serif`;
@@ -1025,7 +1230,54 @@ export async function composeCartographicMapCanvasBlob(params: {
         curY + Math.round(2 * S),
         colW - sw - Math.round(8 * S)
       );
-      curY += Math.round(26 * S);
+      curY += Math.round(20 * S);
+
+      const metaThresholdY = sideY + sideH - Math.round(255 * S);
+      if (exportDissolvedStates.length > 0 && curY + Math.round(18 * S) <= metaThresholdY) {
+        const lyMid = curY + Math.round(7 * S);
+        ctx.strokeStyle = ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.state.hex;
+        ctx.lineWidth = Math.max(
+          1.0,
+          ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.state.widthPt * ptToPx
+        );
+        ctx.beginPath();
+        ctx.moveTo(sideX + sPad, lyMid);
+        ctx.lineTo(sideX + sPad + sw, lyMid);
+        ctx.stroke();
+        ctx.fillStyle = '#17231B';
+        ctx.font = `400 ${Math.round(10 * S)}px "Public Sans", sans-serif`;
+        ctx.fillText(
+          'Límite estatal (INEGI)',
+          sideX + sPad + sw + Math.round(8 * S),
+          curY + Math.round(1 * S),
+          colW - sw - Math.round(8 * S)
+        );
+        curY += Math.round(16 * S);
+      }
+
+      if (exportMunicipalities.length > 0 && curY + Math.round(18 * S) <= metaThresholdY) {
+        const lyMid = curY + Math.round(7 * S);
+        ctx.strokeStyle = ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.municipal.rgbaCanvas;
+        ctx.lineWidth = Math.max(
+          0.7,
+          ADMINISTRATIVE_BOUNDARY_SYMBOLOGY.municipal.widthPt * ptToPx
+        );
+        ctx.beginPath();
+        ctx.moveTo(sideX + sPad, lyMid);
+        ctx.lineTo(sideX + sPad + sw, lyMid);
+        ctx.stroke();
+        ctx.fillStyle = '#17231B';
+        ctx.font = `400 ${Math.round(10 * S)}px "Public Sans", sans-serif`;
+        ctx.fillText(
+          'Límite municipal (INEGI)',
+          sideX + sPad + sw + Math.round(8 * S),
+          curY + Math.round(1 * S),
+          colW - sw - Math.round(8 * S)
+        );
+        curY += Math.round(16 * S);
+      }
+      ctx.restore();
+      curY += Math.round(6 * S);
 
       // Metadata section anchored cleanly below divider
       const metaStartY = Math.max(curY, sideY + sideH - Math.round(255 * S));
@@ -1054,10 +1306,6 @@ export async function composeCartographicMapCanvasBlob(params: {
           ? ([['Autor:', config.author.trim()]] as Array<[string, string]>)
           : []),
         ['Fecha elaboración:', config.elaborationDate],
-        [
-          'Resolución salida:',
-          `${dims.dpi} dpi (${dims.widthPx} × ${dims.heightPx} px)`,
-        ],
       ];
 
       for (const [k, v] of metaItems) {
@@ -1164,7 +1412,6 @@ export async function composeCartographicMapCanvasBlob(params: {
           ? ([['Autor:', config.author.trim()]] as Array<[string, string]>)
           : []),
         ['Elaboración:', config.elaborationDate],
-        ['Salida:', `${dims.dpi} dpi (${dims.widthPx}×${dims.heightPx} px)`],
       ];
 
       for (const [k, v] of metaRows) {

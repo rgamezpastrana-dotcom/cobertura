@@ -5,10 +5,13 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  FileText,
   FileUp,
   Info,
+  Layers,
   Plus,
   RotateCcw,
+  ShieldCheck,
   Table2,
   Trash2,
   Trees,
@@ -30,9 +33,15 @@ import {
   INEGI_SERIES_MAP,
   resolveGeneralizedGroup,
 } from '../../config/inegiCatalog';
+import { useExport } from '../../context/ExportContext';
+import { useGeoCover } from '../../context/GeoCoverContext';
 import { useMexicoVegetation } from '../../context/MexicoVegetationContext';
 import type { InegiGeneralizedGroupId } from '../../types/mexicoVegetation';
 import { formatMetricNumber } from '../../utils/coordinates';
+import {
+  formatThematicCodeCell,
+  isOfficialThematicCode,
+} from '../../utils/thematicCode';
 
 function triggerDownload(content: string, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
@@ -47,9 +56,12 @@ function triggerDownload(content: string, filename: string, mimeType: string) {
 }
 
 export function MexicoVegetationResults() {
+  const { studyArea } = useGeoCover();
+  const { openAoiReportModal } = useExport();
   const {
     selectedSeriesId,
     activeDataset,
+    visibleFeatures,
     categoryViewMode,
     setCategoryViewMode,
     selectedFeature,
@@ -61,12 +73,25 @@ export function MexicoVegetationResults() {
     deleteHomologationRule,
     resetHomologationRules,
     importHomologationRulesJson,
+    topologyDiagnostics,
+    setTopologyDiagnosticsEnabled,
+    toggleTopologyDiagnosticLayer,
   } = useMexicoVegetation();
+
+  const canGenerateAoiPdf = Boolean(
+    studyArea.feature && activeDataset && visibleFeatures.length > 0 && stats
+  );
+  const aoiPdfDisabledReason = !studyArea.feature
+    ? 'Defina primero un área de estudio (AOI) en el Módulo 1.'
+    : !activeDataset || visibleFeatures.length === 0
+      ? 'El servicio WMS es solo de referencia visual. Consulte los polígonos vectoriales reales o importe un archivo vectorial para habilitar el informe PDF.'
+      : null;
 
   const [panelTab, setPanelTab] = useState<'analysis' | 'homologation'>(
     'analysis'
   );
   const [showRawAttrs, setShowRawAttrs] = useState(false);
+  const [showTopologyQc, setShowTopologyQc] = useState(false);
 
   // Homologation editor form state
   const [homologSearch, setHomologSearch] = useState('');
@@ -82,9 +107,10 @@ export function MexicoVegetationResults() {
 
   const handleExportCompositionCsv = () => {
     if (!stats) return;
+    const includeClave = stats.hasThematicCodes;
     const header = [
       'modo',
-      'clave_o_grupo',
+      ...(includeClave ? ['clave'] : []),
       'categoria',
       'condicion',
       'fase_sucesional',
@@ -100,7 +126,9 @@ export function MexicoVegetationResults() {
     const rows = stats.categories.map((c) =>
       [
         stats.mode,
-        `"${c.code.replace(/"/g, '""')}"`,
+        ...(includeClave
+          ? [`"${formatThematicCodeCell(c.code).replace(/"/g, '""')}"`]
+          : []),
         `"${c.name.replace(/"/g, '""')}"`,
         `"${c.condition}"`,
         `"${c.successionPhase}"`,
@@ -119,6 +147,52 @@ export function MexicoVegetationResults() {
       csv,
       `geocover_inegi_serie_${stats.seriesId}_${stats.mode}.csv`,
       'text/csv;charset=utf-8'
+    );
+  };
+
+  const handleExportGeoJson = () => {
+    if (!activeDataset || visibleFeatures.length === 0) return;
+    const fc = {
+      type: 'FeatureCollection',
+      name: `INEGI_USyV_Serie_${activeDataset.seriesId}`,
+      metadata: {
+        seriesId: activeDataset.seriesId,
+        referenceYear: activeDataset.referenceYear,
+        scale: '1:250 000',
+        crs: activeDataset.crsDetected,
+        clippedToStudyArea: activeDataset.clippedToStudyArea,
+        studyAreaName: activeDataset.studyAreaName,
+        source: activeDataset.sourceUrlOrFile,
+        ...(stats?.thematicCodeNote
+          ? { thematicCodeNote: stats.thematicCodeNote }
+          : {}),
+      },
+      features: visibleFeatures.map((f) => {
+        const hasValidCode = isOfficialThematicCode(f.properties.originalCode);
+        return {
+          type: 'Feature',
+          geometry: f.geometry,
+          properties: {
+            ...(f.properties.rawAttributes ?? {}),
+            ...(hasValidCode
+              ? { clave_original: f.properties.originalCode }
+              : {}),
+            categoria_original: f.properties.originalName,
+            condicion: f.properties.condition,
+            fase_sucesional: f.properties.successionPhase,
+            serie_inegi: f.properties.seriesId,
+            anio_referencia: f.properties.referenceYear,
+            superficie_ha: Number(f.properties.areaHectares.toFixed(4)),
+            superficie_km2: Number(f.properties.areaSqKm.toFixed(6)),
+            fuente: f.properties.sourceLabel,
+          },
+        };
+      }),
+    };
+    triggerDownload(
+      JSON.stringify(fc, null, 2),
+      `geocover_inegi_serie_${activeDataset.seriesId}_aoi.geojson`,
+      'application/geo+json;charset=utf-8'
     );
   };
 
@@ -257,12 +331,17 @@ export function MexicoVegetationResults() {
               </div>
 
               <dl className="space-y-1.5 border-t border-[#C9DBD0] pt-2 text-[11px]">
-                <div className="flex justify-between gap-2">
-                  <dt className="text-[#4B5D51]">Clave original</dt>
-                  <dd className="font-mono font-semibold text-[#17231B]">
-                    {selectedFeature.properties.originalCode}
-                  </dd>
-                </div>
+                {(isOfficialThematicCode(selectedFeature.properties.originalCode) ||
+                  Boolean(stats?.hasThematicCodes)) && (
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-[#4B5D51]">Clave original</dt>
+                    <dd className="font-mono font-semibold text-[#17231B]">
+                      {formatThematicCodeCell(
+                        selectedFeature.properties.originalCode
+                      )}
+                    </dd>
+                  </div>
+                )}
                 <div className="flex justify-between gap-2">
                   <dt className="text-[#4B5D51]">Condición</dt>
                   <dd className="font-medium text-[#17231B]">
@@ -363,12 +442,30 @@ export function MexicoVegetationResults() {
                 </div>
                 <p className="text-[11px] leading-relaxed text-[#4B5D51]">
                   El servicio WMS oficial muestra la cartografía de referencia
-                  para las Series I–VII. Para recortar polígonos al área de
-                  estudio, inspeccionar atributos y calcular superficies por
-                  tipo de vegetación, importe un archivo vectorial (GeoJSON o
-                  Shapefile ZIP) o conecte un archivo externo particionado
-                  (FlatGeobuf / GeoJSON) en el panel izquierdo.
+                  para las Series I–VII. Para obtener polígonos reales,
+                  inspeccionar atributos y calcular superficies en el área de
+                  estudio, ejecute la consulta al servicio vectorial REST de la
+                  serie seleccionada (Series I–VII) o importe un archivo
+                  vectorial oficial (GeoJSON, Shapefile ZIP o FlatGeobuf) en el
+                  panel izquierdo.
                 </p>
+              </div>
+
+              <div className="border border-[#D6DFD8] bg-white p-3 space-y-1.5">
+                <button
+                  type="button"
+                  disabled={!canGenerateAoiPdf}
+                  onClick={() => openAoiReportModal('inegi-usyv')}
+                  className="flex w-full items-center justify-center gap-1.5 bg-[#1B4332] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#2D6A4F] disabled:cursor-not-allowed disabled:bg-[#C6D2C9] disabled:text-[#5B6B60]"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Generar informe PDF del AOI</span>
+                </button>
+                {aoiPdfDisabledReason && (
+                  <p className="text-[10px] leading-snug text-[#6C7D72]">
+                    {aoiPdfDisabledReason}
+                  </p>
+                )}
               </div>
 
               <div className="border border-[#E2C8A5] bg-[#FAF7F2] p-2.5 text-[10px] leading-snug text-[#6E4518]">
@@ -380,6 +477,23 @@ export function MexicoVegetationResults() {
             </div>
           ) : (
             <div className="space-y-3.5">
+              {/* Primary Scientific AOI PDF Report Trigger */}
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  disabled={!canGenerateAoiPdf}
+                  onClick={() => openAoiReportModal('inegi-usyv')}
+                  className="flex w-full items-center justify-center gap-1.5 bg-[#1B4332] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#2D6A4F] disabled:cursor-not-allowed disabled:bg-[#C6D2C9] disabled:text-[#5B6B60]"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Generar informe PDF del AOI</span>
+                </button>
+                {aoiPdfDisabledReason && (
+                  <p className="text-[10px] leading-snug text-[#7A3519]">
+                    {aoiPdfDisabledReason}
+                  </p>
+                )}
+              </div>
               {/* View Mode Switch (Original INEGI vs Optional Generalized) */}
               <div className="flex items-center justify-between gap-2">
                 <div className="grid flex-1 grid-cols-2 gap-1 bg-[#E5ECE7] p-1">
@@ -407,15 +521,43 @@ export function MexicoVegetationResults() {
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleExportCompositionCsv}
-                  className="inline-flex shrink-0 items-center gap-1 border border-[#D6DFD8] bg-white px-2 py-1.5 text-[10px] font-medium text-[#1B4332] hover:border-[#1B4332] hover:bg-[#E6F0EA]"
-                >
-                  <Download className="h-3 w-3" />
-                  <span>CSV</span>
-                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={handleExportCompositionCsv}
+                    className="inline-flex items-center gap-1 border border-[#D6DFD8] bg-white px-2 py-1.5 text-[10px] font-medium text-[#1B4332] hover:border-[#1B4332] hover:bg-[#E6F0EA]"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportGeoJson}
+                    disabled={visibleFeatures.length === 0}
+                    className="inline-flex items-center gap-1 border border-[#D6DFD8] bg-white px-2 py-1.5 text-[10px] font-medium text-[#1B4332] hover:border-[#1B4332] hover:bg-[#E6F0EA] disabled:opacity-45"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>GeoJSON</span>
+                  </button>
+                </div>
               </div>
+
+              {/* Series alignment warning if WMS selector differs from loaded vector dataset */}
+              {activeDataset.seriesId !== selectedSeriesId && (
+                <div className="border border-[#E2C8A5] bg-[#FAF7F2] p-2 text-[10px] leading-snug text-[#6E4518]">
+                  <div className="flex items-start gap-1.5">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8F5A1F]" />
+                    <p>
+                      Los polígonos y estadísticas corresponden a la{' '}
+                      <strong>Serie {activeDataset.seriesId}</strong>, mientras
+                      que la capa WMS de referencia muestra la{' '}
+                      <strong>Serie {selectedSeriesId}</strong>. Consulte o
+                      importe datos de la Serie {selectedSeriesId} si desea
+                      analizar esa serie sin mezclar periodos.
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* Dataset & Geodetic Area Summary */}
               <div className="border border-[#D6DFD8] bg-[#FAFBF9] p-2.5 space-y-2">
@@ -462,11 +604,390 @@ export function MexicoVegetationResults() {
                   </div>
                 </div>
 
+                {(() => {
+                  const qc = stats.topologyQc;
+                  const uncoveredHa = qc
+                    ? qc.uncoveredAreaHectares
+                    : stats.clippedToStudyArea && stats.studyAreaTotalHectares
+                      ? Math.max(
+                          0,
+                          stats.studyAreaTotalHectares - stats.totalAreaHectares
+                        )
+                      : 0;
+                  const aoiTotalHa =
+                    qc?.aoiAreaHectares ?? stats.studyAreaTotalHectares ?? 0;
+                  if (!stats.clippedToStudyArea || aoiTotalHa <= 0) return null;
+                  return (
+                    <>
+                      {uncoveredHa > 0.05 && (
+                        <div className="border-t border-[#E5ECE7] pt-1.5 text-[10px] leading-snug text-[#6E4518]">
+                          <strong>Superficie sin cobertura (AOI \ Unión):</strong>{' '}
+                          {formatMetricNumber(uncoveredHa, 2)} ha (
+                          {((uncoveredHa / aoiTotalHa) * 100).toFixed(2)}% del AOI
+                          sin cobertura poligonal en esta serie).
+                        </div>
+                      )}
+                      {qc?.hasNonExclusivePartition && (
+                        <div className="border-t border-[#E5ECE7] pt-1.5 text-[10px] leading-snug text-[#7A3519]">
+                          <strong>Partición no excluyente detectada:</strong>{' '}
+                          superposición física de{' '}
+                          {formatMetricNumber(qc.physicalOverlapAreaHectares, 2)} ha
+                          (exceso acumulado{' '}
+                          {formatMetricNumber(qc.multiplicityExcessAreaHectares, 2)}{' '}
+                          ha). Los porcentajes no se reescalan artificialmente al
+                          100%.
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+
+                {activeDataset.arcgisMeta && (
+                  <div className="border-t border-[#E5ECE7] pt-1.5 text-[10px] leading-snug text-[#4B5D51] space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#17231B]">
+                        {activeDataset.arcgisMeta.serviceName}
+                      </span>
+                      <span className="font-mono text-[9px] uppercase text-[#1B4332]">
+                        {activeDataset.arcgisMeta.responseFormat === 'geojson'
+                          ? 'GeoJSON'
+                          : 'Esri JSON'}
+                        {activeDataset.arcgisMeta.transportMode === 'jsonp-esri-json'
+                          ? ' (JSONP)'
+                          : ''}{' '}
+                        · {activeDataset.arcgisMeta.pagesFetched} pág.
+                      </span>
+                    </div>
+                    <p className="text-[#6C7D72]">
+                      {activeDataset.arcgisMeta.provider}
+                      {activeDataset.arcgisMeta.usedObjectIdPaging
+                        ? ' · Paginación por ObjectIDs'
+                        : ''}
+                      {activeDataset.arcgisMeta.returnedSpatialReference
+                        ? ` · CRS: ${activeDataset.arcgisMeta.returnedSpatialReference}`
+                        : ''}
+                      {activeDataset.arcgisMeta.truncatedAtSafetyCap
+                        ? ' · Límite de seguridad alcanzado (recorte el AOI para mayor precisión).'
+                        : ''}
+                    </p>
+                    {activeDataset.arcgisMeta.agroLayerStatus && (
+                      <p className="text-[#1B4332]">
+                        {activeDataset.arcgisMeta.agroLayerStatus}
+                      </p>
+                    )}
+                    {activeDataset.arcgisMeta.overlapResolutionNote && (
+                      <p className="text-[#6C7D72]">
+                        {activeDataset.arcgisMeta.overlapResolutionNote}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {activeDataset.externalMeta && (
+                  <div className="border-t border-[#E5ECE7] pt-1.5 text-[10px] leading-snug text-[#4B5D51] space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#17231B]">
+                        Fuente externa ({activeDataset.externalMeta.entityNames.join(' + ')})
+                      </span>
+                      <span className="font-mono text-[9px] uppercase text-[#1B4332]">
+                        {activeDataset.externalMeta.format}
+                        {activeDataset.externalMeta.usedRangeQuery
+                          ? ' · HTTP Range'
+                          : ''}
+                        {activeDataset.externalMeta.fromCache
+                          ? ' · Caché'
+                          : ''}
+                      </span>
+                    </div>
+                    <p className="text-[#6C7D72]">
+                      CRS: {activeDataset.crsDetected}
+                      {activeDataset.externalMeta.spatialIndexDetected
+                        ? ' · Índice R-Tree activo'
+                        : ''}
+                      {activeDataset.externalMeta.cachedCount > 0 &&
+                      activeDataset.externalMeta.networkCount > 0
+                        ? ` · ${activeDataset.externalMeta.cachedCount} desde caché, ${activeDataset.externalMeta.networkCount} por red`
+                        : ''}
+                    </p>
+                    {activeDataset.externalMeta.overlapResolutionNote &&
+                      activeDataset.externalMeta.entityNames.length > 1 && (
+                        <p className="text-[#1B4332]">
+                          {activeDataset.externalMeta.overlapResolutionNote}
+                        </p>
+                      )}
+                    {activeDataset.externalMeta.missingEntityNames &&
+                      activeDataset.externalMeta.missingEntityNames.length > 0 && (
+                        <p className="text-[#6E4518]">
+                          Entidades sin fuente en catálogo:{' '}
+                          {activeDataset.externalMeta.missingEntityNames.join(', ')}.
+                        </p>
+                      )}
+                  </div>
+                )}
+
                 <p className="text-[10px] text-[#6C7D72]">
                   Haga clic en cualquier polígono del mapa para inspeccionar su
                   tipo, condición, fase sucesional y atributos completos.
                 </p>
               </div>
+
+              {/* Control de calidad topológica (métricas + capas de diagnóstico opcionales) */}
+              {stats.topologyQc && (
+                <section
+                  aria-label="Control de calidad topológica"
+                  className="border border-[#D6DFD8] bg-white"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setShowTopologyQc((v) => !v)}
+                    className="flex w-full items-center justify-between gap-2 bg-[#F4F6F4] px-2.5 py-2 text-left text-[11px] font-semibold text-[#17231B] hover:bg-[#EAF0EC]"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5 text-[#1B4332]" />
+                      <span>Control de calidad topológica</span>
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <span
+                        className={`font-mono text-[9px] font-semibold ${
+                          stats.topologyQc.hasNonExclusivePartition ||
+                          stats.topologyQc.invalidGeometryCount > 0
+                            ? 'text-[#7A3519]'
+                            : 'text-[#1B4332]'
+                        }`}
+                      >
+                        {stats.topologyQc.effectiveCoveragePct.toFixed(1)}% AOI
+                      </span>
+                      {showTopologyQc ? (
+                        <ChevronUp className="h-3.5 w-3.5 text-[#4B5D51]" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 text-[#4B5D51]" />
+                      )}
+                    </span>
+                  </button>
+
+                  {showTopologyQc && (
+                    <div className="space-y-2.5 border-t border-[#E5ECE7] p-2.5 text-[10px]">
+                      <dl className="space-y-1 text-[#4B5D51]">
+                        <div className="flex justify-between gap-2">
+                          <dt>Superficie total del AOI</dt>
+                          <dd className="font-mono font-semibold tabular-nums text-[#17231B]">
+                            {formatMetricNumber(stats.topologyQc.aoiAreaHectares, 2)} ha
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt>Suma de polígonos individuales</dt>
+                          <dd className="font-mono tabular-nums text-[#17231B]">
+                            {formatMetricNumber(
+                              stats.topologyQc.sumPolygonAreaHectares,
+                              2
+                            )}{' '}
+                            ha
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt>Unión geométrica válida</dt>
+                          <dd className="font-mono font-semibold tabular-nums text-[#1B4332]">
+                            {formatMetricNumber(
+                              stats.topologyQc.unionCoverageAreaHectares,
+                              2
+                            )}{' '}
+                            ha ({stats.topologyQc.effectiveCoveragePct.toFixed(2)}%)
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt>Superficie sin cobertura (AOI \ Unión)</dt>
+                          <dd className="font-mono tabular-nums text-[#6E4518]">
+                            {formatMetricNumber(
+                              stats.topologyQc.uncoveredAreaHectares,
+                              2
+                            )}{' '}
+                            ha (
+                            {stats.topologyQc.aoiAreaHectares > 0
+                              ? (
+                                  (stats.topologyQc.uncoveredAreaHectares /
+                                    stats.topologyQc.aoiAreaHectares) *
+                                  100
+                                ).toFixed(2)
+                              : '0.00'}
+                            %)
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt>Superficie con superposición física</dt>
+                          <dd className="font-mono tabular-nums text-[#7A3519]">
+                            {formatMetricNumber(
+                              stats.topologyQc.physicalOverlapAreaHectares,
+                              2
+                            )}{' '}
+                            ha
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt>Exceso por superposición múltiple</dt>
+                          <dd className="font-mono tabular-nums text-[#7A3519]">
+                            {formatMetricNumber(
+                              stats.topologyQc.multiplicityExcessAreaHectares,
+                              2
+                            )}{' '}
+                            ha
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2 border-t border-[#EDF1EE] pt-1">
+                          <dt>Geometrías inválidas / reparadas</dt>
+                          <dd className="font-mono tabular-nums text-[#17231B]">
+                            {stats.topologyQc.invalidGeometryCount} /{' '}
+                            {stats.topologyQc.repairedGeometryCount}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt>Duplicados / fuera del AOI descartados</dt>
+                          <dd className="font-mono tabular-nums text-[#17231B]">
+                            {stats.topologyQc.duplicatePolygonCount} /{' '}
+                            {stats.topologyQc.outsideAoiCount}
+                          </dd>
+                        </div>
+                      </dl>
+
+                      {stats.topologyQc.warningNote && (
+                        <div className="border border-[#E2C8A5] bg-[#FAF7F2] p-2 text-[10px] leading-snug text-[#6E4518]">
+                          {stats.topologyQc.warningNote}
+                        </div>
+                      )}
+
+                      {stats.topologyQc.repairLog.length > 0 && (
+                        <div className="border border-[#E5ECE7] bg-[#FAFBF9] p-2 space-y-1">
+                          <div className="font-semibold text-[#17231B]">
+                            Registro de reparaciones topológicas (sin buffer):{' '}
+                            {stats.topologyQc.repairLog.length}
+                          </div>
+                          <ul className="max-h-24 space-y-0.5 overflow-y-auto text-[9.5px] text-[#4B5D51]">
+                            {stats.topologyQc.repairLog.slice(0, 12).map((rep, idx) => (
+                              <li key={`${rep.featureId}-${idx}`}>
+                                <span className="font-mono text-[#17231B]">
+                                  {rep.featureId}
+                                </span>
+                                : {rep.actionTaken}
+                              </li>
+                            ))}
+                            {stats.topologyQc.repairLog.length > 12 && (
+                              <li className="italic text-[#6C7D72]">
+                                … y {stats.topologyQc.repairLog.length - 12} registros
+                                adicionales.
+                              </li>
+                            )}
+                          </ul>
+                        </div>
+                      )}
+
+                      {/* Optional Visual Diagnostic Overlay Controls (OFF by default) */}
+                      <div className="border-t border-[#E5ECE7] pt-2 space-y-1.5">
+                        <label className="flex cursor-pointer items-center justify-between gap-2 text-[10.5px] font-semibold text-[#17231B]">
+                          <span className="flex items-center gap-1.5">
+                            <Layers className="h-3.5 w-3.5 text-[#1B4332]" />
+                            <span>Capas de diagnóstico en el mapa</span>
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={topologyDiagnostics.enabled}
+                            onChange={(e) =>
+                              setTopologyDiagnosticsEnabled(e.target.checked)
+                            }
+                            className="h-3.5 w-3.5 accent-[#1B4332]"
+                          />
+                        </label>
+                        <p className="text-[9.5px] leading-snug text-[#6C7D72]">
+                          Herramienta opcional desactivada por defecto. Permite
+                          inspeccionar visualmente superposiciones, huecos dentro del
+                          AOI, geometrías inválidas y límites originales frente a
+                          procesados.
+                        </p>
+
+                        {topologyDiagnostics.enabled && (
+                          <div className="grid grid-cols-1 gap-1 pt-1">
+                            {(
+                              [
+                                {
+                                  key: 'showValidPolygons',
+                                  label: 'Polígonos válidos',
+                                  color: '#2D6A4F',
+                                  count:
+                                    stats.topologyQc.diagnostics.validPolygons
+                                      .features.length,
+                                },
+                                {
+                                  key: 'showOverlaps',
+                                  label: 'Superposiciones',
+                                  color: '#DC2626',
+                                  count:
+                                    stats.topologyQc.diagnostics.overlaps.features
+                                      .length,
+                                },
+                                {
+                                  key: 'showUncoveredGaps',
+                                  label: 'Huecos sin información (AOI)',
+                                  color: '#EA580C',
+                                  count:
+                                    stats.topologyQc.diagnostics.uncoveredGaps
+                                      .features.length,
+                                },
+                                {
+                                  key: 'showInvalidGeometries',
+                                  label: 'Geometrías inválidas (originales)',
+                                  color: '#D946EF',
+                                  count:
+                                    stats.topologyQc.diagnostics.invalidGeometries
+                                      .features.length,
+                                },
+                                {
+                                  key: 'showOriginalBoundaries',
+                                  label: 'Límites originales (sin recorte)',
+                                  color: '#0284C7',
+                                  count:
+                                    stats.topologyQc.diagnostics.originalBoundaries
+                                      .features.length,
+                                },
+                                {
+                                  key: 'showProcessedBoundaries',
+                                  label: 'Límites procesados',
+                                  color: '#17231B',
+                                  count:
+                                    stats.topologyQc.diagnostics.processedBoundaries
+                                      .features.length,
+                                },
+                              ] as const
+                            ).map((layerItem) => (
+                              <label
+                                key={layerItem.key}
+                                className="flex cursor-pointer items-center justify-between gap-2 border border-[#EDF1EE] bg-[#FAFBF9] px-2 py-1 text-[10px] text-[#17231B]"
+                              >
+                                <span className="flex items-center gap-1.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={topologyDiagnostics[layerItem.key]}
+                                    onChange={() =>
+                                      toggleTopologyDiagnosticLayer(layerItem.key)
+                                    }
+                                    className="h-3 w-3 accent-[#1B4332]"
+                                  />
+                                  <span
+                                    className="h-2.5 w-2.5 shrink-0 border border-black/25"
+                                    style={{ backgroundColor: layerItem.color }}
+                                    aria-hidden="true"
+                                  />
+                                  <span>{layerItem.label}</span>
+                                </span>
+                                <span className="font-mono text-[9.5px] text-[#6C7D72]">
+                                  {layerItem.count}
+                                </span>
+                              </label>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
 
               {/* Recharts Composition Chart */}
               {stats.categories.length > 0 && (
@@ -522,7 +1043,9 @@ export function MexicoVegetationResults() {
                                 row.areaSqKm,
                                 2
                               )} km²)`,
-                              row.code,
+                              stats.hasThematicCodes
+                                ? formatThematicCodeCell(row.code)
+                                : 'Superficie',
                             ];
                           }}
                           contentStyle={{
@@ -556,6 +1079,9 @@ export function MexicoVegetationResults() {
                 <table className="w-full border-collapse text-left text-[11px]">
                   <thead>
                     <tr className="border-b border-[#D6DFD8] bg-[#F4F6F4] text-[10px] font-semibold text-[#4B5D51]">
+                      {stats.hasThematicCodes && (
+                        <th className="px-1.5 py-1.5">Clave</th>
+                      )}
                       <th className="px-2 py-1.5">Categoría</th>
                       <th className="px-1.5 py-1.5 text-right">ha</th>
                       <th className="px-2 py-1.5 text-right">%</th>
@@ -564,6 +1090,11 @@ export function MexicoVegetationResults() {
                   <tbody className="divide-y divide-[#EDF1EE] bg-white">
                     {stats.categories.map((row) => (
                       <tr key={row.key}>
+                        {stats.hasThematicCodes && (
+                          <td className="px-1.5 py-1.5 align-top font-mono text-[10px] font-medium text-[#17231B]">
+                            {formatThematicCodeCell(row.code)}
+                          </td>
+                        )}
                         <td className="px-2 py-1.5">
                           <div className="flex items-start gap-1.5">
                             <span
@@ -577,7 +1108,7 @@ export function MexicoVegetationResults() {
                               </div>
                               {stats.mode === 'original' && (
                                 <div className="font-mono text-[9px] text-[#6C7D72]">
-                                  {row.code} · {row.condition}
+                                  {row.condition}
                                   {row.successionPhase !== 'No aplica'
                                     ? ` · ${row.successionPhase}`
                                     : ''}
@@ -597,6 +1128,12 @@ export function MexicoVegetationResults() {
                   </tbody>
                 </table>
               </div>
+
+              {stats.thematicCodeNote && (
+                <div className="border border-[#D6DFD8] bg-[#FAFBF9] px-2.5 py-1.5 text-[10px] leading-snug text-[#4B5D51]">
+                  {stats.thematicCodeNote}
+                </div>
+              )}
 
               <div className="border-t border-[#E5ECE7] pt-2 text-[10px] leading-snug text-[#6C7D72]">
                 <p>

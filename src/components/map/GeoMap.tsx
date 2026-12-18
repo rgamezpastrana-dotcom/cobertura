@@ -23,6 +23,10 @@ import {
   createBboxPolygonFromCorners,
   createPolygonFromLatLngs,
 } from '../../utils/geometry';
+import {
+  formatCategoryLabelWithCode,
+  isOfficialThematicCode,
+} from '../../utils/thematicCode';
 import { ChangeSwipeOverlay } from './ChangeSwipeOverlay';
 import { CoordinateBar } from './CoordinateBar';
 import { MapControlsOverlay } from './MapControlsOverlay';
@@ -108,11 +112,13 @@ export function GeoMap() {
   const {
     selectedSeriesId,
     wmsEnabled,
+    activeDataset: inegiActiveDataset,
     visibleFeatures: inegiVisibleFeatures,
     categoryViewMode: inegiViewMode,
     homologationRules: inegiHomologationRules,
     selectedFeature: selectedInegiFeature,
     setSelectedFeature: setSelectedInegiFeature,
+    topologyDiagnostics,
   } = useMexicoVegetation();
 
   const {
@@ -144,6 +150,7 @@ export function GeoMap() {
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const inegiWmsLayerRef = useRef<L.TileLayer.WMS | null>(null);
   const inegiVectorLayerRef = useRef<L.GeoJSON | null>(null);
+  const topologyDiagnosticGroupRef = useRef<L.LayerGroup | null>(null);
   const landCoverOverlayRef = useRef<L.ImageOverlay | null>(null);
   const landCoverQueryMarkerRef = useRef<L.CircleMarker | null>(null);
   const dwOverlayRef = useRef<L.ImageOverlay | null>(null);
@@ -492,6 +499,7 @@ export function GeoMap() {
       graticuleGroupRef.current = null;
       draftGroupRef.current = null;
       editGroupRef.current = null;
+      topologyDiagnosticGroupRef.current = null;
     };
   }, []);
 
@@ -882,10 +890,14 @@ export function GeoMap() {
         const p = f.properties;
         const phaseText =
           p.successionPhase !== 'No aplica' ? ` · ${p.successionPhase}` : '';
+        const labelText = formatCategoryLabelWithCode(
+          p.originalName,
+          p.originalCode,
+          isOfficialThematicCode(p.originalCode),
+          'suffix'
+        );
         layer.bindTooltip(
-          createSafeTooltipText(
-            `${p.originalName} [${p.originalCode}]${phaseText}`
-          ),
+          createSafeTooltipText(`${labelText}${phaseText}`),
           { sticky: true, direction: 'top', offset: [0, -8] }
         );
         layer.on('click', (ev: L.LeafletMouseEvent) => {
@@ -920,6 +932,171 @@ export function GeoMap() {
     setSelectedInegiFeature,
     setIsResultsOpen,
   ]);
+
+  // Sync Optional «Control de calidad topológica» Diagnostic Overlays (OFF by default)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (topologyDiagnosticGroupRef.current) {
+      map.removeLayer(topologyDiagnosticGroupRef.current);
+      topologyDiagnosticGroupRef.current = null;
+    }
+
+    const qc = inegiActiveDataset?.topologyQc;
+    if (!topologyDiagnostics.enabled || !qc) return;
+
+    const group = L.layerGroup();
+
+    // 1. Valid polygons (optional highlight)
+    if (
+      topologyDiagnostics.showValidPolygons &&
+      qc.diagnostics.validPolygons.features.length > 0
+    ) {
+      L.geoJSON(qc.diagnostics.validPolygons, {
+        interactive: false,
+        style: {
+          color: '#15803D',
+          weight: 1.2,
+          opacity: 0.85,
+          fillColor: '#22C55E',
+          fillOpacity: 0.14,
+        },
+      }).addTo(group);
+    }
+
+    // 2. Original pre-clip polygon boundaries
+    if (
+      topologyDiagnostics.showOriginalBoundaries &&
+      qc.diagnostics.originalBoundaries.features.length > 0
+    ) {
+      L.geoJSON(qc.diagnostics.originalBoundaries, {
+        interactive: false,
+        style: {
+          color: '#0284C7',
+          weight: 1.4,
+          opacity: 0.85,
+          dashArray: '5 4',
+          fillOpacity: 0,
+        },
+      }).addTo(group);
+    }
+
+    // 3. Processed polygon boundaries
+    if (
+      topologyDiagnostics.showProcessedBoundaries &&
+      qc.diagnostics.processedBoundaries.features.length > 0
+    ) {
+      L.geoJSON(qc.diagnostics.processedBoundaries, {
+        interactive: false,
+        style: {
+          color: '#17231B',
+          weight: 1.3,
+          opacity: 0.9,
+          fillOpacity: 0,
+        },
+      }).addTo(group);
+    }
+
+    // 4. Real uncovered gaps strictly inside AOI (distinct from AOI exterior)
+    if (
+      topologyDiagnostics.showUncoveredGaps &&
+      qc.diagnostics.uncoveredGaps.features.length > 0
+    ) {
+      L.geoJSON(qc.diagnostics.uncoveredGaps, {
+        style: {
+          color: '#C2410C',
+          weight: 2,
+          opacity: 0.95,
+          dashArray: '3 2',
+          fillColor: '#EA580C',
+          fillOpacity: 0.45,
+        },
+        onEachFeature: (feature, layer) => {
+          const props = (feature.properties ?? {}) as Record<string, unknown>;
+          const areaHa = Number(props.areaHectares ?? 0);
+          layer.bindTooltip(
+            createSafeTooltipText(
+              `Hueco sin información (interior del AOI): ${areaHa.toFixed(2)} ha`
+            ),
+            { sticky: true, direction: 'top', offset: [0, -6] }
+          );
+        },
+      }).addTo(group);
+    }
+
+    // 5. Geometric overlaps between polygons
+    if (
+      topologyDiagnostics.showOverlaps &&
+      qc.diagnostics.overlaps.features.length > 0
+    ) {
+      L.geoJSON(qc.diagnostics.overlaps, {
+        style: {
+          color: '#991B1B',
+          weight: 2,
+          opacity: 0.95,
+          fillColor: '#DC2626',
+          fillOpacity: 0.52,
+        },
+        onEachFeature: (feature, layer) => {
+          const props = (feature.properties ?? {}) as Record<string, unknown>;
+          const lbl =
+            typeof props.label === 'string'
+              ? props.label
+              : 'Superposición geométrica';
+          const areaHa = Number(props.areaHectares ?? 0);
+          layer.bindTooltip(
+            createSafeTooltipText(`${lbl} (${areaHa.toFixed(2)} ha)`),
+            { sticky: true, direction: 'top', offset: [0, -6] }
+          );
+        },
+      }).addTo(group);
+    }
+
+    // 6. Invalid geometries detected prior to non-buffer repair
+    if (
+      topologyDiagnostics.showInvalidGeometries &&
+      qc.diagnostics.invalidGeometries.features.length > 0
+    ) {
+      L.geoJSON(qc.diagnostics.invalidGeometries, {
+        style: {
+          color: '#A21CAF',
+          weight: 2.2,
+          opacity: 0.95,
+          dashArray: '6 3',
+          fillColor: '#D946EF',
+          fillOpacity: 0.3,
+        },
+        onEachFeature: (feature, layer) => {
+          const props = (feature.properties ?? {}) as Record<string, unknown>;
+          const cat =
+            typeof props.categoryName === 'string'
+              ? props.categoryName
+              : 'Polígono';
+          const issues =
+            typeof props.issues === 'string' ? props.issues : 'anomalía';
+          layer.bindTooltip(
+            createSafeTooltipText(`Geometría inválida original (${cat}): ${issues}`),
+            { sticky: true, direction: 'top', offset: [0, -6] }
+          );
+        },
+      }).addTo(group);
+    }
+
+    group.addTo(map);
+    topologyDiagnosticGroupRef.current = group;
+
+    if (studyAreaLayerRef.current) {
+      studyAreaLayerRef.current.bringToFront();
+    }
+
+    return () => {
+      if (topologyDiagnosticGroupRef.current && mapRef.current) {
+        mapRef.current.removeLayer(topologyDiagnosticGroupRef.current);
+        topologyDiagnosticGroupRef.current = null;
+      }
+    };
+  }, [inegiActiveDataset?.topologyQc, topologyDiagnostics]);
 
   // Sync Dynamic World V1 raster overlay (Classification / Confidence / Valid Obs)
   useEffect(() => {

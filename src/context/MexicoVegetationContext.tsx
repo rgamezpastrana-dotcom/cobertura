@@ -10,27 +10,52 @@ import React, {
 import * as turf from '@turf/turf';
 import {
   DEFAULT_HOMOLOGATION_RULES,
+  INEGI_ARCGIS_VECTOR_SOURCES,
   INEGI_SERIES_MAP,
   MEXICAN_ENTITIES,
 } from '../config/inegiCatalog';
 import {
-  clipInegiFeaturesToStudyArea,
+  clearExternalVectorCache,
+  getExternalCacheStats,
+  type ExternalVectorCacheStats,
+} from '../services/inegiExternalCache';
+import { probeExternalVectorUrl } from '../services/inegiExternalProbe';
+import {
+  clipInegiFeaturesToStudyAreaWithAudit,
   computeInegiStatistics,
+  fetchArcGisInegiVector,
   fetchExternalCatalogManifest,
   fetchExternalInegiVector,
+  fetchMultiEntityExternalInegiVectors,
   identifyIntersectingMexicanEntities,
   importInegiVectorFile,
+  parseExternalCatalogPayload,
 } from '../services/inegiVegetation';
-import type {
-  HomologationRule,
-  InegiAnalysisStats,
-  InegiCondition,
-  InegiExternalCatalogEntry,
-  InegiGeneralizedGroupId,
-  InegiSeriesId,
-  InegiVectorDataset,
-  InegiVectorFeature,
-  MexicanEntityMeta,
+import {
+  computeAoiTopologyQualityReport,
+  deduplicateVectorPolygons,
+} from '../services/topologyQualityControl';
+import {
+  getRestErrorCategoryLabel,
+  InegiArcGisRestError,
+} from '../services/inegiArcgisRest';
+import {
+  DEFAULT_TOPOLOGY_DIAGNOSTICS_STATE,
+  type ExternalUrlProbeResult,
+  type HomologationRule,
+  type InegiAnalysisStats,
+  type InegiArcGisVectorSource,
+  type InegiCondition,
+  type InegiEntitySelectionMode,
+  type InegiExternalCatalogEntry,
+  type InegiExternalVectorFormat,
+  type InegiGeneralizedGroupId,
+  type InegiSeriesId,
+  type InegiVectorDataset,
+  type InegiVectorErrorInfo,
+  type InegiVectorFeature,
+  type MexicanEntityMeta,
+  type TopologyDiagnosticLayersState,
 } from '../types/mexicoVegetation';
 import { useGeoCover } from './GeoCoverContext';
 
@@ -69,29 +94,66 @@ interface MexicoVegetationContextValue {
   wmsEnabled: boolean;
   setWmsEnabled: (enabled: boolean) => void;
 
-  // Spatial organization: intersecting Mexican entities + selected entity partition
+  // Spatial organization: multi-entity detection & selection
   intersectingEntities: MexicanEntityMeta[];
+  entitySelectionMode: InegiEntitySelectionMode;
+  setEntitySelectionMode: (mode: InegiEntitySelectionMode) => void;
+  selectedEntityClaves: string[];
+  toggleSelectedEntityClave: (clave: string) => void;
+  selectAllIntersectingEntities: () => void;
   selectedEntityClave: string;
   setSelectedEntityClave: (clave: string) => void;
 
-  // External repository / catalog manifest
+  // Centralized & custom external JSON catalog
   externalCatalog: InegiExternalCatalogEntry[];
+  catalogSourceLabel: string | null;
   isLoadingCatalog: boolean;
   catalogError: string | null;
   loadCatalogManifest: (manifestUrl: string) => Promise<void>;
+  importCatalogJsonText: (jsonText: string, sourceLabel: string) => { ok: boolean; count: number; error?: string };
+  matchingCatalogEntriesForSelection: InegiExternalCatalogEntry[];
+  missingCatalogEntityNames: string[];
 
-  // Vector dataset (from external FlatGeobuf/GeoJSON or direct local GeoJSON/Shapefile ZIP)
-  rawDataset: InegiVectorDataset | null; // Unclipped source copy when available
-  activeDataset: InegiVectorDataset | null; // Current working dataset (clipped or full)
+  // Connectivity probe ("Comprobar conexión")
+  isProbingExternal: boolean;
+  probeResults: ExternalUrlProbeResult[];
+  runExternalUrlProbe: (params: {
+    url: string;
+    format: InegiExternalVectorFormat;
+    catalogEntry?: InegiExternalCatalogEntry | null;
+    label?: string;
+  }) => Promise<ExternalUrlProbeResult>;
+  runSelectedCatalogProbe: () => Promise<ExternalUrlProbeResult[]>;
+  clearProbeResults: () => void;
+
+  // IndexedDB local vector cache management
+  cacheStats: ExternalVectorCacheStats | null;
+  refreshCacheStats: () => Promise<void>;
+  clearExternalCache: () => Promise<void>;
+
+  // Vector dataset (from ArcGIS REST, external FGB/GeoJSON/ZIP, or local import)
+  availableArcGisSources: InegiArcGisVectorSource[];
+  rawDataset: InegiVectorDataset | null;
+  activeDataset: InegiVectorDataset | null;
   isLoadingVector: boolean;
+  vectorLoadingStatus: string | null;
   vectorError: string | null;
+  vectorErrorInfo: InegiVectorErrorInfo | null;
   clipToStudyArea: boolean;
   setClipToStudyArea: (clip: boolean) => void;
+  loadArcGisVectorForActiveStudyArea: () => Promise<void>;
+  cancelVectorLoad: () => void;
   importLocalVector: (file: File) => Promise<void>;
   loadExternalVector: (params: {
     url: string;
-    format: 'fgb' | 'geojson';
+    format: InegiExternalVectorFormat;
     scopeLabel: string;
+    catalogEntry?: InegiExternalCatalogEntry | null;
+    bypassCache?: boolean;
+  }) => Promise<void>;
+  loadMultiEntityCatalogVectors: (options?: {
+    entries?: InegiExternalCatalogEntry[];
+    bypassCache?: boolean;
   }) => Promise<void>;
   applyClipToActiveStudyArea: () => void;
   clearVectorDataset: () => void;
@@ -114,6 +176,13 @@ interface MexicoVegetationContextValue {
 
   // Composition statistics (original & generalized)
   stats: InegiAnalysisStats | null;
+
+  // Optional visual topological quality diagnostic layers (OFF by default)
+  topologyDiagnostics: TopologyDiagnosticLayersState;
+  setTopologyDiagnosticsEnabled: (enabled: boolean) => void;
+  toggleTopologyDiagnosticLayer: (
+    key: keyof Omit<TopologyDiagnosticLayersState, 'enabled'>
+  ) => void;
 
   // Editable & documented temporal homologation table
   homologationRules: HomologationRule[];
@@ -155,20 +224,45 @@ export function MexicoVegetationProvider({
   const [selectedSeriesId, setSelectedSeriesIdState] =
     useState<InegiSeriesId>('VII');
   const [wmsEnabled, setWmsEnabledState] = useState(true);
-  const [selectedEntityClave, setSelectedEntityClave] = useState<string>('09');
+
+  const [entitySelectionMode, setEntitySelectionModeState] =
+    useState<InegiEntitySelectionMode>('auto');
+  const [selectedEntityClaves, setSelectedEntityClaves] = useState<string[]>([
+    '09',
+  ]);
 
   const [externalCatalog, setExternalCatalog] = useState<
     InegiExternalCatalogEntry[]
   >([]);
+  const [catalogSourceLabel, setCatalogSourceLabel] = useState<string | null>(
+    null
+  );
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+
+  const [isProbingExternal, setIsProbingExternal] = useState(false);
+  const [probeResults, setProbeResults] = useState<ExternalUrlProbeResult[]>(
+    []
+  );
+  const [cacheStats, setCacheStats] =
+    useState<ExternalVectorCacheStats | null>(null);
 
   const [rawDataset, setRawDataset] = useState<InegiVectorDataset | null>(null);
   const [activeDataset, setActiveDataset] =
     useState<InegiVectorDataset | null>(null);
   const [isLoadingVector, setIsLoadingVector] = useState(false);
+  const [vectorLoadingStatus, setVectorLoadingStatus] = useState<string | null>(
+    null
+  );
   const [vectorError, setVectorError] = useState<string | null>(null);
+  const [vectorErrorInfo, setVectorErrorInfo] =
+    useState<InegiVectorErrorInfo | null>(null);
   const [clipToStudyArea, setClipToStudyArea] = useState(true);
+
+  const availableArcGisSources = useMemo<InegiArcGisVectorSource[]>(
+    () => INEGI_ARCGIS_VECTOR_SOURCES[selectedSeriesId] ?? [],
+    [selectedSeriesId]
+  );
 
   const [categoryViewMode, setCategoryViewMode] = useState<
     'original' | 'generalized'
@@ -182,11 +276,90 @@ export function MexicoVegetationProvider({
   const [selectedFeature, setSelectedFeature] =
     useState<InegiVectorFeature | null>(null);
 
+  const [topologyDiagnostics, setTopologyDiagnostics] =
+    useState<TopologyDiagnosticLayersState>(DEFAULT_TOPOLOGY_DIAGNOSTICS_STATE);
+
+  const setTopologyDiagnosticsEnabled = useCallback((enabled: boolean) => {
+    setTopologyDiagnostics((prev) => ({ ...prev, enabled }));
+  }, []);
+
+  const toggleTopologyDiagnosticLayer = useCallback(
+    (key: keyof Omit<TopologyDiagnosticLayersState, 'enabled'>) => {
+      setTopologyDiagnostics((prev) => ({ ...prev, [key]: !prev[key] }));
+    },
+    []
+  );
+
   const [homologationRules, setHomologationRules] = useState<HomologationRule[]>(
     () => loadStoredHomologationRules()
   );
 
   const fetchAbortRef = useRef<AbortController | null>(null);
+  const probeAbortRef = useRef<AbortController | null>(null);
+
+  const refreshCacheStats = useCallback(async () => {
+    try {
+      const st = await getExternalCacheStats();
+      setCacheStats(st);
+    } catch {
+      // Ignore cache read error
+    }
+  }, []);
+
+  const clearExternalCache = useCallback(async () => {
+    await clearExternalVectorCache();
+    await refreshCacheStats();
+  }, [refreshCacheStats]);
+
+  // Auto-load centralized JSON catalog on mount (env override or relative ./config/inegi-external-catalog.json)
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+
+    const envUrl =
+      typeof import.meta !== 'undefined' &&
+      import.meta.env &&
+      typeof import.meta.env.VITE_INEGI_EXTERNAL_CATALOG_URL === 'string'
+        ? import.meta.env.VITE_INEGI_EXTERNAL_CATALOG_URL.trim()
+        : '';
+
+    const baseUrl =
+      typeof import.meta !== 'undefined' &&
+      import.meta.env &&
+      typeof import.meta.env.BASE_URL === 'string'
+        ? import.meta.env.BASE_URL
+        : './';
+    const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+    const defaultConfigUrl = `${normalizedBase}config/inegi-external-catalog.json`;
+    const targetUrl = envUrl || defaultConfigUrl;
+
+    void (async () => {
+      try {
+        const entries = await fetchExternalCatalogManifest(
+          targetUrl,
+          controller.signal,
+          { allowEmpty: true, allowRelative: !envUrl }
+        );
+        if (!cancelled && entries.length > 0) {
+          setExternalCatalog(entries);
+          setCatalogSourceLabel(
+            envUrl
+              ? `Catálogo centralizado (${envUrl})`
+              : 'Catálogo centralizado (config/inegi-external-catalog.json)'
+          );
+        }
+      } catch {
+        // Silent when centralized catalog is absent or not yet populated
+      }
+    })();
+
+    void refreshCacheStats();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [refreshCacheStats]);
 
   // Persist user edits to homologation table
   useEffect(() => {
@@ -205,20 +378,102 @@ export function MexicoVegetationProvider({
     [studyArea.feature]
   );
 
-  // Keep selected entity synced to the first intersecting entity when AOI changes
+  // Sync selected entities automatically with ALL intersecting entities when in auto / all-intersected mode
   useEffect(() => {
+    if (
+      entitySelectionMode === 'auto' ||
+      entitySelectionMode === 'all-intersected'
+    ) {
+      if (intersectingEntities.length > 0) {
+        setSelectedEntityClaves(intersectingEntities.map((e) => e.clave));
+      }
+    }
+  }, [intersectingEntities, entitySelectionMode]);
+
+  const setEntitySelectionMode = useCallback(
+    (mode: InegiEntitySelectionMode) => {
+      setEntitySelectionModeState(mode);
+      if (
+        (mode === 'auto' || mode === 'all-intersected') &&
+        intersectingEntities.length > 0
+      ) {
+        setSelectedEntityClaves(intersectingEntities.map((e) => e.clave));
+      }
+    },
+    [intersectingEntities]
+  );
+
+  const toggleSelectedEntityClave = useCallback((clave: string) => {
+    setEntitySelectionModeState('manual');
+    setSelectedEntityClaves((prev) =>
+      prev.includes(clave) ? prev.filter((c) => c !== clave) : [...prev, clave]
+    );
+  }, []);
+
+  const selectAllIntersectingEntities = useCallback(() => {
+    setEntitySelectionModeState('all-intersected');
     if (intersectingEntities.length > 0) {
-      setSelectedEntityClave((prev) =>
-        intersectingEntities.some((e) => e.clave === prev)
-          ? prev
-          : intersectingEntities[0].clave
-      );
+      setSelectedEntityClaves(intersectingEntities.map((e) => e.clave));
     }
   }, [intersectingEntities]);
+
+  const selectedEntityClave = selectedEntityClaves[0] ?? '09';
+  const setSelectedEntityClave = useCallback((clave: string) => {
+    setEntitySelectionModeState('manual');
+    setSelectedEntityClaves([clave]);
+  }, []);
+
+  // Resolve matching catalog entries for the active series & selected entities
+  const { matchingCatalogEntriesForSelection, missingCatalogEntityNames } =
+    useMemo(() => {
+      const seriesEntries = externalCatalog.filter(
+        (e) => e.seriesId === selectedSeriesId
+      );
+      if (seriesEntries.length === 0) {
+        const entityMap = new Map(MEXICAN_ENTITIES.map((e) => [e.clave, e.name]));
+        return {
+          matchingCatalogEntriesForSelection: [] as InegiExternalCatalogEntry[],
+          missingCatalogEntityNames: selectedEntityClaves
+            .map((c) => entityMap.get(c))
+            .filter((n): n is string => Boolean(n)),
+        };
+      }
+
+      // Check for national continuum entry ('00' or unspecified entityClave)
+      const nationalEntry = seriesEntries.find(
+        (e) => !e.entityClave || e.entityClave === '00'
+      );
+
+      const matched: InegiExternalCatalogEntry[] = [];
+      const missingNames: string[] = [];
+      const entityMap = new Map(MEXICAN_ENTITIES.map((e) => [e.clave, e.name]));
+
+      for (const clave of selectedEntityClaves) {
+        const byEntity = seriesEntries.find((e) => e.entityClave === clave);
+        if (byEntity) {
+          matched.push(byEntity);
+        } else if (!nationalEntry) {
+          const name = entityMap.get(clave);
+          if (name) missingNames.push(name);
+        }
+      }
+
+      if (matched.length === 0 && nationalEntry) {
+        matched.push(nationalEntry);
+      }
+
+      return {
+        matchingCatalogEntriesForSelection: matched,
+        missingCatalogEntityNames: missingNames,
+      };
+    }, [externalCatalog, selectedSeriesId, selectedEntityClaves]);
 
   const setSelectedSeriesId = useCallback(
     (id: InegiSeriesId) => {
       setSelectedSeriesIdState(id);
+      setVectorError(null);
+      setVectorErrorInfo(null);
+      setProbeResults([]);
       if (wmsEnabled) {
         setLayerVisibility('inegi-usv-layer', true);
       }
@@ -235,6 +490,73 @@ export function MexicoVegetationProvider({
     },
     [setLayerVisibility]
   );
+
+  const clearProbeResults = useCallback(() => {
+    probeAbortRef.current?.abort();
+    setProbeResults([]);
+  }, []);
+
+  const runExternalUrlProbe = useCallback(
+    async (params: {
+      url: string;
+      format: InegiExternalVectorFormat;
+      catalogEntry?: InegiExternalCatalogEntry | null;
+      label?: string;
+    }): Promise<ExternalUrlProbeResult> => {
+      probeAbortRef.current?.abort();
+      const controller = new AbortController();
+      probeAbortRef.current = controller;
+
+      setIsProbingExternal(true);
+      try {
+        const res = await probeExternalVectorUrl({
+          url: params.url,
+          expectedFormat: params.format,
+          selectedSeriesId,
+          catalogEntry: params.catalogEntry,
+          label: params.label,
+          signal: controller.signal,
+        });
+        setProbeResults([res]);
+        return res;
+      } finally {
+        setIsProbingExternal(false);
+      }
+    },
+    [selectedSeriesId]
+  );
+
+  const runSelectedCatalogProbe = useCallback(async (): Promise<
+    ExternalUrlProbeResult[]
+  > => {
+    if (matchingCatalogEntriesForSelection.length === 0) {
+      setProbeResults([]);
+      return [];
+    }
+    probeAbortRef.current?.abort();
+    const controller = new AbortController();
+    probeAbortRef.current = controller;
+
+    setIsProbingExternal(true);
+    try {
+      const results: ExternalUrlProbeResult[] = [];
+      for (const entry of matchingCatalogEntriesForSelection) {
+        const res = await probeExternalVectorUrl({
+          url: entry.url,
+          expectedFormat: entry.format,
+          selectedSeriesId,
+          catalogEntry: entry,
+          label: entry.entityName || entry.label,
+          signal: controller.signal,
+        });
+        results.push(res);
+      }
+      setProbeResults(results);
+      return results;
+    } finally {
+      setIsProbingExternal(false);
+    }
+  }, [matchingCatalogEntriesForSelection, selectedSeriesId]);
 
   // Statistics for original categories (also drives legend & filter options)
   const originalStats = useMemo(() => {
@@ -338,10 +660,100 @@ export function MexicoVegetationProvider({
     [dispatchMapCommand]
   );
 
+  const cancelVectorLoad = useCallback(() => {
+    fetchAbortRef.current?.abort();
+    fetchAbortRef.current = null;
+    setIsLoadingVector(false);
+    setVectorLoadingStatus(null);
+  }, []);
+
+  const loadArcGisVectorForActiveStudyArea = useCallback(async () => {
+    if (!studyArea.feature) {
+      const msg =
+        'Defina primero un área de estudio en el módulo 1 para consultar solo los polígonos INEGI que intersectan el AOI.';
+      setVectorError(msg);
+      setVectorErrorInfo({
+        category: 'query-error',
+        categoryLabel: getRestErrorCategoryLabel('query-error'),
+        message: msg,
+      });
+      return;
+    }
+
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
+    setIsLoadingVector(true);
+    setVectorLoadingStatus('Conectando con el servicio vectorial...');
+    setVectorError(null);
+    setVectorErrorInfo(null);
+    setSelectedFeature(null);
+
+    try {
+      const ds = await fetchArcGisInegiVector({
+        seriesId: selectedSeriesId,
+        studyAreaFeature: studyArea.feature,
+        studyAreaName: studyArea.name,
+        clipToStudyArea,
+        externalCatalogFallbacks: matchingCatalogEntriesForSelection,
+        missingCatalogEntityNames,
+        signal: controller.signal,
+        onProgress: (msg) => setVectorLoadingStatus(msg),
+      });
+      setRawDataset(ds);
+      setActiveDataset(ds);
+      setLayerVisibility('inegi-usv-layer', true);
+      setIsResultsOpen(true);
+      flyToDatasetExtent(ds);
+      void refreshCacheStats();
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') return;
+      if (err instanceof InegiArcGisRestError) {
+        setVectorError(err.message);
+        setVectorErrorInfo({
+          category: err.category,
+          categoryLabel: err.categoryLabel,
+          message: err.message,
+          attemptedSources: availableArcGisSources.map((s) => s.name),
+        });
+      } else {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'No fue posible recuperar los polígonos vectoriales de INEGI para el área de estudio.';
+        setVectorError(msg);
+        setVectorErrorInfo({
+          category: 'service-unavailable',
+          categoryLabel: getRestErrorCategoryLabel('service-unavailable'),
+          message: msg,
+          attemptedSources: availableArcGisSources.map((s) => s.name),
+        });
+      }
+    } finally {
+      setIsLoadingVector(false);
+      setVectorLoadingStatus(null);
+    }
+  }, [
+    studyArea.feature,
+    studyArea.name,
+    selectedSeriesId,
+    matchingCatalogEntriesForSelection,
+    missingCatalogEntityNames,
+    availableArcGisSources,
+    clipToStudyArea,
+    setLayerVisibility,
+    setIsResultsOpen,
+    flyToDatasetExtent,
+    refreshCacheStats,
+  ]);
+
   const importLocalVector = useCallback(
     async (file: File) => {
       setIsLoadingVector(true);
+      setVectorLoadingStatus(`Importando ${file.name}...`);
       setVectorError(null);
+      setVectorErrorInfo(null);
       setSelectedFeature(null);
 
       try {
@@ -365,6 +777,7 @@ export function MexicoVegetationProvider({
         );
       } finally {
         setIsLoadingVector(false);
+        setVectorLoadingStatus(null);
       }
     },
     [
@@ -381,15 +794,19 @@ export function MexicoVegetationProvider({
   const loadExternalVector = useCallback(
     async (params: {
       url: string;
-      format: 'fgb' | 'geojson';
+      format: InegiExternalVectorFormat;
       scopeLabel: string;
+      catalogEntry?: InegiExternalCatalogEntry | null;
+      bypassCache?: boolean;
     }) => {
       fetchAbortRef.current?.abort();
       const controller = new AbortController();
       fetchAbortRef.current = controller;
 
       setIsLoadingVector(true);
+      setVectorLoadingStatus('Conectando con archivo vectorial externo...');
       setVectorError(null);
+      setVectorErrorInfo(null);
       setSelectedFeature(null);
 
       try {
@@ -401,22 +818,44 @@ export function MexicoVegetationProvider({
           clipToStudyArea: clipToStudyArea && Boolean(studyArea.feature),
           studyAreaFeature: studyArea.feature,
           studyAreaName: studyArea.name,
+          catalogEntry: params.catalogEntry,
+          bypassCache: params.bypassCache,
           signal: controller.signal,
+          onProgress: (msg) => setVectorLoadingStatus(msg),
         });
         setRawDataset(ds);
         setActiveDataset(ds);
         setLayerVisibility('inegi-usv-layer', true);
         setIsResultsOpen(true);
         flyToDatasetExtent(ds);
+        void refreshCacheStats();
       } catch (err) {
         if ((err as Error).name === 'AbortError') return;
-        setVectorError(
+        const msg =
           err instanceof Error
             ? err.message
-            : 'No fue posible cargar la capa vectorial externa.'
-        );
+            : 'No fue posible cargar la capa vectorial externa.';
+        setVectorError(msg);
+        setVectorErrorInfo({
+          category: /cors/i.test(msg)
+            ? 'cors-restriction'
+            : /html|formato|json|shp/i.test(msg)
+              ? 'unsupported-format'
+              : /no devolvió polígonos|ningún polígono/i.test(msg)
+                ? 'no-polygons'
+                : 'service-unavailable',
+          categoryLabel: /cors/i.test(msg)
+            ? getRestErrorCategoryLabel('cors-restriction')
+            : /html|formato|json|shp/i.test(msg)
+              ? getRestErrorCategoryLabel('unsupported-format')
+              : /no devolvió polígonos|ningún polígono/i.test(msg)
+                ? getRestErrorCategoryLabel('no-polygons')
+                : getRestErrorCategoryLabel('service-unavailable'),
+          message: msg,
+        });
       } finally {
         setIsLoadingVector(false);
+        setVectorLoadingStatus(null);
       }
     },
     [
@@ -427,6 +866,92 @@ export function MexicoVegetationProvider({
       setLayerVisibility,
       setIsResultsOpen,
       flyToDatasetExtent,
+      refreshCacheStats,
+    ]
+  );
+
+  const loadMultiEntityCatalogVectors = useCallback(
+    async (options?: {
+      entries?: InegiExternalCatalogEntry[];
+      bypassCache?: boolean;
+    }) => {
+      const targetEntries =
+        options?.entries ?? matchingCatalogEntriesForSelection;
+      if (targetEntries.length === 0) {
+        const missingNote =
+          missingCatalogEntityNames.length > 0
+            ? ` Entidades sin archivo configurado para Serie ${selectedSeriesId}: ${missingCatalogEntityNames.join(
+                ', '
+              )}.`
+            : '';
+        const msg = `No hay fuentes configuradas en el catálogo JSON para la Serie ${selectedSeriesId}.${missingNote}`;
+        setVectorError(msg);
+        setVectorErrorInfo({
+          category: 'source-not-configured',
+          categoryLabel: getRestErrorCategoryLabel('source-not-configured'),
+          message: msg,
+        });
+        return;
+      }
+
+      fetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+
+      setIsLoadingVector(true);
+      setVectorLoadingStatus(
+        `Recuperando ${targetEntries.length} fuente(s) del catálogo para Serie ${selectedSeriesId}...`
+      );
+      setVectorError(null);
+      setVectorErrorInfo(null);
+      setSelectedFeature(null);
+
+      try {
+        const ds = await fetchMultiEntityExternalInegiVectors({
+          entries: targetEntries,
+          seriesId: selectedSeriesId,
+          clipToStudyArea: clipToStudyArea && Boolean(studyArea.feature),
+          studyAreaFeature: studyArea.feature,
+          studyAreaName: studyArea.name,
+          missingEntityNames: missingCatalogEntityNames,
+          bypassCache: options?.bypassCache,
+          signal: controller.signal,
+          onProgress: (msg) => setVectorLoadingStatus(msg),
+        });
+        setRawDataset(ds);
+        setActiveDataset(ds);
+        setLayerVisibility('inegi-usv-layer', true);
+        setIsResultsOpen(true);
+        flyToDatasetExtent(ds);
+        void refreshCacheStats();
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'No fue posible cargar las capas multientidad desde el catálogo externo.';
+        setVectorError(msg);
+        setVectorErrorInfo({
+          category: 'service-unavailable',
+          categoryLabel: getRestErrorCategoryLabel('service-unavailable'),
+          message: msg,
+        });
+      } finally {
+        setIsLoadingVector(false);
+        setVectorLoadingStatus(null);
+      }
+    },
+    [
+      matchingCatalogEntriesForSelection,
+      missingCatalogEntityNames,
+      selectedSeriesId,
+      clipToStudyArea,
+      studyArea.feature,
+      studyArea.name,
+      setLayerVisibility,
+      setIsResultsOpen,
+      flyToDatasetExtent,
+      refreshCacheStats,
     ]
   );
 
@@ -442,16 +967,42 @@ export function MexicoVegetationProvider({
       return;
     }
     setVectorError(null);
-    const clipped = clipInegiFeaturesToStudyArea(
+    const clipAudit = clipInegiFeaturesToStudyAreaWithAudit(
       rawDataset.features,
       studyArea.feature
     );
+    const deduped = deduplicateVectorPolygons(clipAudit.clippedFeatures);
+    const clipped = deduped.uniqueFeatures;
     if (clipped.length === 0) {
       setVectorError(
         'Ningún polígono de la capa cargada intersecta el área de estudio actual.'
       );
       return;
     }
+    const topologyQc = computeAoiTopologyQualityReport({
+      aoiFeature: studyArea.feature,
+      processedFeatures: clipped,
+      originalFeatures: rawDataset.originalFeaturesBeforeClip ?? rawDataset.features,
+      clippedToStudyArea: true,
+      audit: {
+        invalidGeometryCount: rawDataset.topologyQc?.invalidGeometryCount ?? 0,
+        repairedGeometryCount:
+          (rawDataset.topologyQc?.repairedGeometryCount ?? 0) +
+          clipAudit.componentRecoveryCount,
+        discardedInvalidCount: rawDataset.topologyQc?.discardedInvalidCount ?? 0,
+        duplicatePolygonCount:
+          (rawDataset.topologyQc?.duplicatePolygonCount ?? 0) +
+          deduped.duplicateCount,
+        outsideAoiCount: clipAudit.outsideAoiCount,
+        unresolvedConflictAreaHectares:
+          rawDataset.topologyQc?.unresolvedConflictAreaHectares ?? 0,
+        repairLog: [
+          ...(rawDataset.topologyQc?.repairLog ?? []),
+          ...clipAudit.repairRecords,
+          ...deduped.repairRecords,
+        ],
+      },
+    });
     setSelectedFeature(null);
     setActiveDataset({
       ...rawDataset,
@@ -461,6 +1012,9 @@ export function MexicoVegetationProvider({
       studyAreaName: studyArea.name,
       scopeLabel: `Recortado a: ${studyArea.name}`,
       loadedAt: new Date().toISOString(),
+      originalFeaturesBeforeClip:
+        rawDataset.originalFeaturesBeforeClip ?? rawDataset.features,
+      topologyQc,
     });
     setIsResultsOpen(true);
   }, [rawDataset, studyArea.feature, studyArea.name, setIsResultsOpen]);
@@ -470,6 +1024,8 @@ export function MexicoVegetationProvider({
     setActiveDataset(null);
     setSelectedFeature(null);
     setVectorError(null);
+    setVectorErrorInfo(null);
+    setTopologyDiagnostics(DEFAULT_TOPOLOGY_DIAGNOSTICS_STATE);
   }, []);
 
   const loadCatalogManifest = useCallback(async (manifestUrl: string) => {
@@ -478,6 +1034,7 @@ export function MexicoVegetationProvider({
     try {
       const entries = await fetchExternalCatalogManifest(manifestUrl);
       setExternalCatalog(entries);
+      setCatalogSourceLabel(manifestUrl.trim());
     } catch (err) {
       setCatalogError(
         err instanceof Error
@@ -488,6 +1045,32 @@ export function MexicoVegetationProvider({
       setIsLoadingCatalog(false);
     }
   }, []);
+
+  const importCatalogJsonText = useCallback(
+    (
+      jsonText: string,
+      sourceLabel: string
+    ): { ok: boolean; count: number; error?: string } => {
+      try {
+        const parsed = JSON.parse(jsonText) as unknown;
+        const entries = parseExternalCatalogPayload(parsed, {
+          allowEmpty: false,
+        });
+        setExternalCatalog(entries);
+        setCatalogSourceLabel(sourceLabel);
+        setCatalogError(null);
+        return { ok: true, count: entries.length };
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'No se pudo leer el archivo JSON del catálogo.';
+        setCatalogError(msg);
+        return { ok: false, count: 0, error: msg };
+      }
+    },
+    []
+  );
 
   const updateHomologationRule = useCallback(
     (
@@ -582,9 +1165,7 @@ export function MexicoVegetationProvider({
     []
   );
 
-  // Silence unused import warning cleanly while keeping entity lookup handy
   void INEGI_SERIES_MAP;
-  void MEXICAN_ENTITIES;
 
   const value = useMemo<MexicoVegetationContextValue>(
     () => ({
@@ -593,20 +1174,43 @@ export function MexicoVegetationProvider({
       wmsEnabled,
       setWmsEnabled,
       intersectingEntities,
+      entitySelectionMode,
+      setEntitySelectionMode,
+      selectedEntityClaves,
+      toggleSelectedEntityClave,
+      selectAllIntersectingEntities,
       selectedEntityClave,
       setSelectedEntityClave,
       externalCatalog,
+      catalogSourceLabel,
       isLoadingCatalog,
       catalogError,
       loadCatalogManifest,
+      importCatalogJsonText,
+      matchingCatalogEntriesForSelection,
+      missingCatalogEntityNames,
+      isProbingExternal,
+      probeResults,
+      runExternalUrlProbe,
+      runSelectedCatalogProbe,
+      clearProbeResults,
+      cacheStats,
+      refreshCacheStats,
+      clearExternalCache,
+      availableArcGisSources,
       rawDataset,
       activeDataset,
       isLoadingVector,
+      vectorLoadingStatus,
       vectorError,
+      vectorErrorInfo,
       clipToStudyArea,
       setClipToStudyArea,
+      loadArcGisVectorForActiveStudyArea,
+      cancelVectorLoad,
       importLocalVector,
       loadExternalVector,
+      loadMultiEntityCatalogVectors,
       applyClipToActiveStudyArea,
       clearVectorDataset,
       categoryViewMode,
@@ -622,6 +1226,9 @@ export function MexicoVegetationProvider({
       selectedFeature,
       setSelectedFeature,
       stats,
+      topologyDiagnostics,
+      setTopologyDiagnosticsEnabled,
+      toggleTopologyDiagnosticLayer,
       homologationRules,
       updateHomologationRule,
       addHomologationRule,
@@ -635,18 +1242,42 @@ export function MexicoVegetationProvider({
       wmsEnabled,
       setWmsEnabled,
       intersectingEntities,
+      entitySelectionMode,
+      setEntitySelectionMode,
+      selectedEntityClaves,
+      toggleSelectedEntityClave,
+      selectAllIntersectingEntities,
       selectedEntityClave,
+      setSelectedEntityClave,
       externalCatalog,
+      catalogSourceLabel,
       isLoadingCatalog,
       catalogError,
       loadCatalogManifest,
+      importCatalogJsonText,
+      matchingCatalogEntriesForSelection,
+      missingCatalogEntityNames,
+      isProbingExternal,
+      probeResults,
+      runExternalUrlProbe,
+      runSelectedCatalogProbe,
+      clearProbeResults,
+      cacheStats,
+      refreshCacheStats,
+      clearExternalCache,
+      availableArcGisSources,
       rawDataset,
       activeDataset,
       isLoadingVector,
+      vectorLoadingStatus,
       vectorError,
+      vectorErrorInfo,
       clipToStudyArea,
+      loadArcGisVectorForActiveStudyArea,
+      cancelVectorLoad,
       importLocalVector,
       loadExternalVector,
+      loadMultiEntityCatalogVectors,
       applyClipToActiveStudyArea,
       clearVectorDataset,
       categoryViewMode,
@@ -659,6 +1290,9 @@ export function MexicoVegetationProvider({
       visibleFeatures,
       selectedFeature,
       stats,
+      topologyDiagnostics,
+      setTopologyDiagnosticsEnabled,
+      toggleTopologyDiagnosticLayer,
       homologationRules,
       updateHomologationRule,
       addHomologationRule,

@@ -303,7 +303,7 @@ export async function generateScientificReportPdfBlob(params: {
     doc.addImage(mapDataUrl, 'PNG', margin, y, imgW, imgH, undefined, 'FAST');
     y += imgH + 3;
     addParagraph(
-      `Figura 1. ${data.mapConfig.title || data.mapChoice.label}. Resolución de composición verificable: ${mapDims.dpi} dpi (${mapDims.widthPx}×${mapDims.heightPx} px). Fuente: ${data.mapChoice.sourceAttribution}.`,
+      `Figura 1. ${data.mapConfig.title || data.mapChoice.label}. Fuente: ${data.mapChoice.sourceAttribution}.`,
       8,
       [95, 110, 100]
     );

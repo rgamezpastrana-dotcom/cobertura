@@ -1,5 +1,6 @@
 import type {
   HomologationRule,
+  InegiArcGisVectorSource,
   InegiCondition,
   InegiGeneralizedGroupDef,
   InegiGeneralizedGroupId,
@@ -13,6 +14,264 @@ export const INEGI_USOSUELO_URL = 'https://www.inegi.org.mx/temas/usosuelo/';
 export const INEGI_USYV_PROGRAMA_URL = 'https://www.inegi.org.mx/programas/usyv/';
 export const INEGI_WMS_BASE_URL =
   'https://gaia.inegi.org.mx/NLB/tunnel/wms/wms61';
+
+/**
+ * Independent ArcGIS REST vector source catalog per INEGI USyV 1:250 000 series (I–VII).
+ * - Never mixes series (each series queries ONLY layers belonging to that exact series).
+ * - Series I–V: SEMARNAT INFOTECA MapServer (gisviewer primary with JSONP fallback for ArcGIS 10.05,
+ *   plus geomatica alternative server), with complementary Agroecosistemas layers for Series II–V.
+ * - Series VI: SEMARNAT SIATSA MapServer/2 (primary full continuum) + MapServer/8 (backup mirror).
+ * - Series VII: SEMARNAT SIATSA MapServer/1 (primary, intact) + INEGI Hosted FeatureServer/0 (backup).
+ */
+export const INEGI_ARCGIS_VECTOR_SOURCES: Record<
+  InegiSeriesId,
+  InegiArcGisVectorSource[]
+> = {
+  I: [
+    {
+      id: 'semarnat-infoteca-s1-gisviewer',
+      seriesId: 'I',
+      name: 'Uso de Suelo y Vegetación Serie I — pub. 1976 (SEMARNAT INFOTECA · Capa 3)',
+      provider: 'SEMARNAT INFOTECA / INEGI USyV 1:250 000',
+      url: 'https://gisviewer.semarnat.gob.mx/ArcGIS/rest/services/INFOTECA/Vegetacion/MapServer/3',
+      role: 'primary',
+      adapterKey: 's1-infoteca',
+      metadataReferenceYear: '1976',
+      agroIntegrationMode: 'none',
+      corsMode: 'jsonp-fallback',
+      coverageNote:
+        'Continuo histórico Serie I (publicación 1976, ArcGIS 10.05 · Esri JSON): integra vegetación natural, vegetación secundaria (S1VEG_SEC), áreas agrícolas (temporal/riego), pastizales y áreas sin vegetación. El servidor omite cabecera CORS, por lo que en navegador se consulta vía JSONP nativo de ArcGIS REST sin proxy.',
+    },
+    {
+      id: 'semarnat-infoteca-s1-geomatica',
+      seriesId: 'I',
+      name: 'Uso de Suelo y Vegetación Serie I (SEMARNAT Geomatica alternativo · Capa 3)',
+      provider: 'SEMARNAT Geomatica / INEGI USyV 1:250 000',
+      url: 'https://geomatica.semarnat.gob.mx/arcgis/rest/services/INFOTECA/Vegetacion/MapServer/3',
+      role: 'fallback',
+      adapterKey: 's1-infoteca',
+      metadataReferenceYear: '1976',
+      agroIntegrationMode: 'none',
+      corsMode: 'cors',
+      coverageNote:
+        'Servidor alternativo de SEMARNAT INFOTECA para Serie I (Capa 3). Puede encontrarse detenido en el clúster remoto.',
+    },
+  ],
+  II: [
+    {
+      id: 'semarnat-infoteca-s2-gisviewer',
+      seriesId: 'II',
+      name: 'Uso de Suelo y Vegetación Serie II — pub. 1993 (SEMARNAT INFOTECA · Capas 6 + 9)',
+      provider: 'SEMARNAT INFOTECA / INEGI USyV 1:250 000',
+      url: 'https://gisviewer.semarnat.gob.mx/ArcGIS/rest/services/INFOTECA/Vegetacion/MapServer/6',
+      complementaryAgroUrl:
+        'https://gisviewer.semarnat.gob.mx/ArcGIS/rest/services/INFOTECA/Vegetacion/MapServer/9',
+      complementaryAgroName: 'Agroecosistemas Serie II (Capa 9)',
+      complementaryAgroAdapterKey: 's2-infoteca-agro',
+      agroIntegrationMode: 'replace-placeholders',
+      role: 'primary',
+      adapterKey: 's2-infoteca-veg',
+      metadataReferenceYear: '1993',
+      corsMode: 'jsonp-fallback',
+      coverageNote:
+        'Serie II (publicación 1993, ArcGIS 10.05 · Esri JSON): la Capa 6 cubre vegetación natural, fases secundarias y usos complementarios más polígonos genéricos agrícolas; la Capa 9 desglosa agricultura de temporal y riego reemplazando dichos polígonos genéricos sin duplicar superficies.',
+    },
+    {
+      id: 'semarnat-infoteca-s2-geomatica',
+      seriesId: 'II',
+      name: 'Uso de Suelo y Vegetación Serie II (SEMARNAT Geomatica alternativo · Capas 6 + 9)',
+      provider: 'SEMARNAT Geomatica / INEGI USyV 1:250 000',
+      url: 'https://geomatica.semarnat.gob.mx/arcgis/rest/services/INFOTECA/Vegetacion/MapServer/6',
+      complementaryAgroUrl:
+        'https://geomatica.semarnat.gob.mx/arcgis/rest/services/INFOTECA/Vegetacion/MapServer/9',
+      complementaryAgroName: 'Agroecosistemas Serie II alternativo (Capa 9)',
+      complementaryAgroAdapterKey: 's2-infoteca-agro',
+      agroIntegrationMode: 'replace-placeholders',
+      role: 'fallback',
+      adapterKey: 's2-infoteca-veg',
+      metadataReferenceYear: '1993',
+      corsMode: 'cors',
+      coverageNote:
+        'Servidor alternativo de SEMARNAT INFOTECA para Serie II (Capas 6 y 9).',
+    },
+  ],
+  III: [
+    {
+      id: 'semarnat-infoteca-s3-gisviewer',
+      seriesId: 'III',
+      name: 'Uso de Suelo y Vegetación Serie III — pub. 2002 (SEMARNAT INFOTECA · Capas 12 + 15)',
+      provider: 'SEMARNAT INFOTECA / INEGI USyV 1:250 000',
+      url: 'https://gisviewer.semarnat.gob.mx/ArcGIS/rest/services/INFOTECA/Vegetacion/MapServer/12',
+      complementaryAgroUrl:
+        'https://gisviewer.semarnat.gob.mx/ArcGIS/rest/services/INFOTECA/Vegetacion/MapServer/15',
+      complementaryAgroName: 'Agroecosistemas Serie III (Capa 15)',
+      complementaryAgroAdapterKey: 's3-infoteca-agro',
+      agroIntegrationMode: 'replace-placeholders',
+      role: 'primary',
+      adapterKey: 's3-infoteca-veg',
+      metadataReferenceYear: '2002',
+      corsMode: 'jsonp-fallback',
+      coverageNote:
+        'Serie III (publicación 2002, ArcGIS 10.05 · Esri JSON): la Capa 12 cubre el territorio completo (vegetación, fases secundarias, usos complementarios y clase agrícola-pecuaria-forestal). Se intenta integrar la Capa 15 de Agroecosistemas cuando el servidor expone geometría; de lo contrario se conservan los polígonos agrícolas de la Capa 12 sin inventar subcategorías.',
+    },
+    {
+      id: 'semarnat-infoteca-s3-geomatica',
+      seriesId: 'III',
+      name: 'Uso de Suelo y Vegetación Serie III (SEMARNAT Geomatica alternativo · Capas 12 + 15)',
+      provider: 'SEMARNAT Geomatica / INEGI USyV 1:250 000',
+      url: 'https://geomatica.semarnat.gob.mx/arcgis/rest/services/INFOTECA/Vegetacion/MapServer/12',
+      complementaryAgroUrl:
+        'https://geomatica.semarnat.gob.mx/arcgis/rest/services/INFOTECA/Vegetacion/MapServer/15',
+      complementaryAgroName: 'Agroecosistemas Serie III alternativo (Capa 15)',
+      complementaryAgroAdapterKey: 's3-infoteca-agro',
+      agroIntegrationMode: 'replace-placeholders',
+      role: 'fallback',
+      adapterKey: 's3-infoteca-veg',
+      metadataReferenceYear: '2002',
+      corsMode: 'cors',
+      coverageNote:
+        'Servidor alternativo de SEMARNAT INFOTECA para Serie III (Capas 12 y 15).',
+    },
+  ],
+  IV: [
+    {
+      id: 'semarnat-infoteca-s4-gisviewer',
+      seriesId: 'IV',
+      name: 'Uso de Suelo y Vegetación Serie IV — pub. 2007 (SEMARNAT INFOTECA · Capas 18 + 22)',
+      provider: 'SEMARNAT INFOTECA / INEGI USyV 1:250 000',
+      url: 'https://gisviewer.semarnat.gob.mx/ArcGIS/rest/services/INFOTECA/Vegetacion/MapServer/18',
+      complementaryAgroUrl:
+        'https://gisviewer.semarnat.gob.mx/ArcGIS/rest/services/INFOTECA/Vegetacion/MapServer/22',
+      complementaryAgroName: 'Agroecosistemas Serie IV (Capa 22)',
+      complementaryAgroAdapterKey: 's4-infoteca-agro',
+      agroIntegrationMode: 'complement-holes',
+      role: 'primary',
+      adapterKey: 's4-infoteca-veg',
+      metadataReferenceYear: '2007',
+      corsMode: 'jsonp-fallback',
+      coverageNote:
+        'Serie IV (publicación 2007, ArcGIS 10.05 · Esri JSON): la Capa 18 contiene vegetación natural, fases secundarias (CLAVEFOT/CODIGO) y zonas urbanas/agua; se integra con los polígonos agropecuarios válidos de la Capa 22 (filtrando registros «NO APLICABLE» y resolviendo superposiciones) para completar la cobertura territorial.',
+    },
+    {
+      id: 'semarnat-infoteca-s4-geomatica',
+      seriesId: 'IV',
+      name: 'Uso de Suelo y Vegetación Serie IV (SEMARNAT Geomatica alternativo · Capas 18 + 22)',
+      provider: 'SEMARNAT Geomatica / INEGI USyV 1:250 000',
+      url: 'https://geomatica.semarnat.gob.mx/arcgis/rest/services/INFOTECA/Vegetacion/MapServer/18',
+      complementaryAgroUrl:
+        'https://geomatica.semarnat.gob.mx/arcgis/rest/services/INFOTECA/Vegetacion/MapServer/22',
+      complementaryAgroName: 'Agroecosistemas Serie IV alternativo (Capa 22)',
+      complementaryAgroAdapterKey: 's4-infoteca-agro',
+      agroIntegrationMode: 'complement-holes',
+      role: 'fallback',
+      adapterKey: 's4-infoteca-veg',
+      metadataReferenceYear: '2007',
+      corsMode: 'cors',
+      coverageNote:
+        'Servidor alternativo de SEMARNAT INFOTECA para Serie IV (Capas 18 y 22).',
+    },
+  ],
+  V: [
+    {
+      id: 'semarnat-infoteca-s5-gisviewer',
+      seriesId: 'V',
+      name: 'Uso de Suelo y Vegetación Serie V — pub. 2013 (SEMARNAT INFOTECA · Capas 25 + 28)',
+      provider: 'SEMARNAT INFOTECA / INEGI USyV 1:250 000',
+      url: 'https://gisviewer.semarnat.gob.mx/ArcGIS/rest/services/INFOTECA/Vegetacion/MapServer/25',
+      complementaryAgroUrl:
+        'https://gisviewer.semarnat.gob.mx/ArcGIS/rest/services/INFOTECA/Vegetacion/MapServer/28',
+      complementaryAgroName: 'Agroecosistemas Serie V (Capa 28)',
+      complementaryAgroAdapterKey: 's5-infoteca-agro',
+      agroIntegrationMode: 'complement-holes',
+      role: 'primary',
+      adapterKey: 's5-infoteca-veg',
+      metadataReferenceYear: '2013',
+      corsMode: 'jsonp-fallback',
+      coverageNote:
+        'Serie V (publicación 2013, ref. INEGI 2011, ArcGIS 10.05 · Esri JSON): integra vegetación natural y fases secundarias (Capa 25) con agroecosistemas (Capa 28: agricultura de temporal/riego y pastizal cultivado) eliminando duplicados/superposiciones; áreas urbanas o cuerpos de agua ausentes en ambas capas se reportan como superficie sin información.',
+    },
+    {
+      id: 'semarnat-infoteca-s5-geomatica',
+      seriesId: 'V',
+      name: 'Uso de Suelo y Vegetación Serie V (SEMARNAT Geomatica alternativo · Capas 25 + 28)',
+      provider: 'SEMARNAT Geomatica / INEGI USyV 1:250 000',
+      url: 'https://geomatica.semarnat.gob.mx/arcgis/rest/services/INFOTECA/Vegetacion/MapServer/25',
+      complementaryAgroUrl:
+        'https://geomatica.semarnat.gob.mx/arcgis/rest/services/INFOTECA/Vegetacion/MapServer/28',
+      complementaryAgroName: 'Agroecosistemas Serie V alternativo (Capa 28)',
+      complementaryAgroAdapterKey: 's5-infoteca-agro',
+      agroIntegrationMode: 'complement-holes',
+      role: 'fallback',
+      adapterKey: 's5-infoteca-veg',
+      metadataReferenceYear: '2013',
+      corsMode: 'cors',
+      coverageNote:
+        'Servidor alternativo de SEMARNAT INFOTECA para Serie V (Capas 25 y 28).',
+    },
+  ],
+  VI: [
+    {
+      id: 'semarnat-usyv-s6-veg',
+      seriesId: 'VI',
+      name: 'Vegetación y uso del suelo Serie VI (SEMARNAT SIATSA · Capa 2)',
+      provider: 'SEMARNAT / INEGI USyV 1:250 000',
+      url: 'https://geomaticasig1.semarnat.gob.mx/arcgis/rest/services/siatsa/Ambiental_Ecosistemas_Biodiversidad/MapServer/2',
+      role: 'primary',
+      adapterKey: 's6-siatsa',
+      metadataReferenceYear: '2014',
+      agroIntegrationMode: 'none',
+      corsMode: 'cors',
+      coverageNote:
+        'Continuo nacional Serie VI completo (148 294 polígonos, CORS habilitado, GeoJSON/Esri JSON): incluye vegetación natural, fases secundarias, agroecosistemas, pastizales cultivados, asentamientos humanos y cuerpos de agua.',
+    },
+    {
+      id: 'semarnat-usyv-s6-agro',
+      seriesId: 'VI',
+      name: 'Agroecosistemas / USyV Serie VI (SEMARNAT SIATSA · Capa 8, respaldo)',
+      provider: 'SEMARNAT / INEGI USyV 1:250 000',
+      url: 'https://geomaticasig1.semarnat.gob.mx/arcgis/rest/services/siatsa/Ambiental_Ecosistemas_Biodiversidad/MapServer/8',
+      role: 'fallback',
+      adapterKey: 's6-siatsa',
+      metadataReferenceYear: '2014',
+      agroIntegrationMode: 'none',
+      corsMode: 'cors',
+      coverageNote:
+        'Mismo continuo nacional Serie VI (148 294 polígonos) publicado con simbología de agroecosistemas; se emplea únicamente como respaldo de la Capa 2 sin duplicar geometrías.',
+    },
+  ],
+  VII: [
+    {
+      id: 'semarnat-usyv-s7-veg',
+      seriesId: 'VII',
+      name: 'Vegetación y uso del suelo Serie VII (SEMARNAT SIATSA · Capa 1)',
+      provider: 'SEMARNAT / INEGI USyV 1:250 000',
+      url: 'https://geomaticasig1.semarnat.gob.mx/arcgis/rest/services/siatsa/Ambiental_Ecosistemas_Biodiversidad/MapServer/1',
+      role: 'primary',
+      adapterKey: 's7-siatsa',
+      metadataReferenceYear: '2018',
+      agroIntegrationMode: 'none',
+      corsMode: 'cors',
+      coverageNote:
+        'Continuo nacional Serie VII completo (179 099 polígonos, CORS habilitado, GeoJSON/Esri JSON): incluye vegetación natural, fases sucesionales (FASE_VS), condición (DES_VEG), agroecosistemas, asentamientos humanos y cuerpos de agua.',
+    },
+    {
+      id: 'inegi-usyv-s7-fs0',
+      seriesId: 'VII',
+      name: 'Uso del suelo y vegetación Serie VII (INEGI FeatureServer · Capa 0, respaldo)',
+      provider: 'INEGI Hosted FeatureServer (cdv_usuev250sVII_cnal)',
+      url: 'https://lcidsig.inegi.org.mx/server/rest/services/Hosted/Uso_del_suelo_y_vegetaci%C3%B3n/FeatureServer/0',
+      role: 'fallback',
+      adapterKey: 's7-inegi-fs',
+      metadataReferenceYear: '2018',
+      agroIntegrationMode: 'none',
+      corsMode: 'cors',
+      coverageNote:
+        'Continuo nacional Serie VII (179 099 polígonos, campos clave y descripcio).',
+      tlsNote:
+        'El servidor lcidsig.inegi.org.mx omite el certificado intermedio Sectigo en su cadena TLS, lo que puede provocar rechazo en navegadores estrictos; se mantiene como respaldo automático tras SEMARNAT Capa 1.',
+    },
+  ],
+};
 
 export const INEGI_SCALE_WARNING_TEXT =
   'La cartografía oficial de Uso del Suelo y Vegetación de INEGI está elaborada a escala 1:250 000 (unidad mínima cartografiable aprox. 25–50 ha). Esta escala NO equivale a una resolución espacial de 10 m como Sentinel-2 o ESA WorldCover; evite comparaciones píxel a píxel sin armonización metodológica.';
@@ -594,7 +853,8 @@ export function inferInegiConditionAndPhase(
   successionPhase: InegiSuccessionPhase;
 } {
   const normName = normalizeText(originalName);
-  const upperCode = originalCode.trim().toUpperCase();
+  const rawCode = originalCode.trim();
+  const upperCode = rawCode.toUpperCase();
   const normCond = explicitCondition ? normalizeText(explicitCondition) : '';
   const normPhase = explicitPhase ? normalizeText(explicitPhase) : '';
 
@@ -602,7 +862,7 @@ export function inferInegiConditionAndPhase(
   if (
     upperCode === 'H2O' ||
     normName.includes('cuerpo de agua') ||
-    normName.includes('agua')
+    normName === 'agua'
   ) {
     return { condition: 'Cuerpo de agua', successionPhase: 'No aplica' };
   }
@@ -619,9 +879,11 @@ export function inferInegiConditionAndPhase(
     };
   }
 
-  // 3. Anthropic land uses
+  // 3. Anthropic land uses (includes INEGI temporal/riego/humedad multi-letter codes)
   const isAnthropic =
-    /^(TA|RA|HA|ZU|AH|PI|PC|BC)\b/.test(upperCode) ||
+    /^(TA|TS|TSP|TAP|TAS|RA|RS|RAS|RAP|HA|HS|HAS|ZU|AH|PI|PC|BC|ACUI)\b/.test(
+      upperCode
+    ) ||
     normName.includes('agricultura') ||
     normName.includes('zona urbana') ||
     normName.includes('asentamiento') ||
@@ -629,35 +891,62 @@ export function inferInegiConditionAndPhase(
     normName.includes('pastizal cultivado') ||
     normName.includes('bosque cultivado') ||
     normName.includes('plantacion forestal') ||
+    normName.includes('acuicola') ||
     normCond.includes('antrop');
 
   if (isAnthropic && !normName.includes('vegetacion secundaria')) {
     return { condition: 'Uso antrópico', successionPhase: 'No aplica' };
   }
 
-  // 4. Secondary vegetation & successional phase (VSa / VSs / VSh)
+  // 4. Secondary vegetation & successional phase
+  // Note on official INEGI USyV codes:
+  //   VSA/... (uppercase A) = Arbórea
+  //   VSa/... (lowercase a) or VSs/... = Arbustiva
+  //   VSh/... = Herbácea
+  // Always prioritize explicitPhase (FASE_VS) and DESCRIPCIO text before code fallback.
   const isSecondary =
     /\bVS[ASH]?\b/i.test(upperCode) ||
     upperCode.startsWith('VS') ||
     normName.includes('vegetacion secundaria') ||
     normName.includes('secundaria') ||
-    normCond.includes('secundaria');
+    normCond.includes('secundaria') ||
+    normPhase.includes('arborea') ||
+    normPhase.includes('arbustiva') ||
+    normPhase.includes('herbacea');
 
   if (isSecondary) {
-    if (
-      upperCode.includes('VSA') ||
-      normName.includes('arborea') ||
-      normPhase.includes('arborea')
-    ) {
+    if (normPhase.includes('arbustiva') || normName.includes('arbustiva')) {
+      return {
+        condition: 'Secundaria',
+        successionPhase: 'Arbustiva (VSs)',
+      };
+    }
+    if (normPhase.includes('arborea') || normName.includes('arborea')) {
       return {
         condition: 'Secundaria',
         successionPhase: 'Arbórea (VSa)',
       };
     }
+    if (normPhase.includes('herbacea') || normName.includes('herbacea')) {
+      return {
+        condition: 'Secundaria',
+        successionPhase: 'Herbácea (VSh)',
+      };
+    }
+
+    // Code-only fallback respecting official INEGI casing (VSA = Arbórea, VSa/VSs = Arbustiva, VSh = Herbácea)
+    if (/\bVSh\b/i.test(rawCode) || rawCode.startsWith('VSh') || upperCode.includes('VSH')) {
+      return {
+        condition: 'Secundaria',
+        successionPhase: 'Herbácea (VSh)',
+      };
+    }
     if (
-      upperCode.includes('VSS') ||
-      normName.includes('arbustiva') ||
-      normPhase.includes('arbustiva')
+      /\bVSs\b/i.test(rawCode) ||
+      /\bVSa\b/.test(rawCode) ||
+      rawCode.startsWith('VSa/') ||
+      rawCode.startsWith('VSa ') ||
+      rawCode.startsWith('VSs')
     ) {
       return {
         condition: 'Secundaria',
@@ -665,15 +954,16 @@ export function inferInegiConditionAndPhase(
       };
     }
     if (
-      upperCode.includes('VSH') ||
-      normName.includes('herbacea') ||
-      normPhase.includes('herbacea')
+      /\bVSA\b/.test(rawCode) ||
+      rawCode.startsWith('VSA/') ||
+      rawCode.startsWith('VSA ')
     ) {
       return {
         condition: 'Secundaria',
-        successionPhase: 'Herbácea (VSh)',
+        successionPhase: 'Arbórea (VSa)',
       };
     }
+
     return {
       condition: 'Secundaria',
       successionPhase: 'Secundaria sin especificar (VS)',

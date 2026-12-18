@@ -17,6 +17,10 @@ import {
   RASTER_HTTP_TIMEOUT_MS,
   validateHttpUrl,
 } from '../utils/http';
+import {
+  formatCategoryLabelWithCode,
+  isOfficialThematicCode,
+} from '../utils/thematicCode';
 import type {
   SingleDateSpectralIndexId,
   SpectralAreaStats,
@@ -1605,7 +1609,12 @@ export function computeSpectralZonalStatsFromInegi(
             b = {
               values: [],
               areaM2: 0,
-              name: `${props.originalName} [${props.originalCode}]`,
+              name: formatCategoryLabelWithCode(
+                props.originalName,
+                props.originalCode,
+                isOfficialThematicCode(props.originalCode),
+                'suffix'
+              ),
             };
             buckets.set(key, b);
           }

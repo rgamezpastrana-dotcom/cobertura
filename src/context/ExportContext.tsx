@@ -25,8 +25,16 @@ import {
   rasterizeSvgToDpiPngBlob,
 } from '../services/chartExport';
 import { generateScientificReportPdfBlob } from '../services/scientificReport';
+import {
+  buildInegiAoiReportSnapshot,
+  buildRasterStatsAoiReportSnapshot,
+} from '../services/aoiReportSnapshot';
 import { RASTER_NODATA } from '../services/analysisService';
 import type { SnapshotClassDef } from '../types/analysis';
+import type {
+  AoiReportModuleId,
+  AoiReportSnapshot,
+} from '../types/aoiReport';
 import type {
   CartographicLayoutConfig,
   ExportableChartItem,
@@ -49,6 +57,10 @@ import {
   createXlsxWorkbookBlob,
   type XlsxWorksheetSpec,
 } from '../utils/xlsxWriter';
+import {
+  formatThematicCodeCell,
+  isOfficialThematicCode,
+} from '../utils/thematicCode';
 import { useAnalysis } from './AnalysisContext';
 import { useDynamicWorld } from './DynamicWorldContext';
 import { useGeoCover } from './GeoCoverContext';
@@ -109,6 +121,14 @@ interface ExportContextValue {
   chartInventory: ExportableChartItem[];
   availableCsvKinds: Record<CsvExportKind, boolean>;
   hasAnyTabularData: boolean;
+
+  // Dedicated Scientific & Cartographic AOI PDF Report modal
+  availableAoiReportSnapshots: AoiReportSnapshot[];
+  hasValidAoiReportData: boolean;
+  isAoiReportModalOpen: boolean;
+  aoiReportPreferredModule: AoiReportModuleId | null;
+  openAoiReportModal: (preferredModule?: AoiReportModuleId) => void;
+  closeAoiReportModal: () => void;
 
   exportCategoricalGeoTiff: (snapshotId: string) => void;
   exportSpectralGeoTiff: (layerId: string) => void;
@@ -197,6 +217,7 @@ export function ExportProvider({ children }: { children: React.ReactNode }) {
     homologationRules: inegiHomologationRules,
     selectedSeriesId: inegiSelectedSeries,
     wmsEnabled: inegiWmsEnabled,
+    stats: inegiStats,
   } = useMexicoVegetation();
   const {
     activeOverlay: dwOverlay,
@@ -1046,6 +1067,7 @@ export function ExportProvider({ children }: { children: React.ReactNode }) {
     () =>
       Boolean(
         studyArea.metrics ||
+          inegiStats ||
           individualStats ||
           changeResult ||
           spectralStats ||
@@ -1053,6 +1075,7 @@ export function ExportProvider({ children }: { children: React.ReactNode }) {
       ),
     [
       studyArea.metrics,
+      inegiStats,
       individualStats,
       changeResult,
       spectralStats,
@@ -1176,21 +1199,28 @@ export function ExportProvider({ children }: { children: React.ReactNode }) {
         crs: 'EPSG:4326 (WGS 84)',
         exportedAt: new Date().toISOString(),
         generator: 'GeoCOVER',
+        ...(inegiStats?.thematicCodeNote
+          ? { thematicCodeNote: inegiStats.thematicCodeNote }
+          : {}),
       },
-      features: inegiVisibleFeatures.map((f) => ({
-        type: 'Feature',
-        properties: {
-          clave: f.properties.originalCode,
-          descripcion: f.properties.originalName,
-          condicion: f.properties.condition,
-          fase_sucesional: f.properties.successionPhase,
-          serie: f.properties.seriesId,
-          anio_referencia: f.properties.referenceYear,
-          superficie_ha: Number(f.properties.areaHectares.toFixed(4)),
-          fuente: f.properties.sourceLabel,
-        },
-        geometry: f.geometry,
-      })),
+      features: inegiVisibleFeatures.map((f) => {
+        const hasValidCode = isOfficialThematicCode(f.properties.originalCode);
+        return {
+          type: 'Feature',
+          properties: {
+            ...(f.properties.rawAttributes ?? {}),
+            ...(hasValidCode ? { clave: f.properties.originalCode } : {}),
+            descripcion: f.properties.originalName,
+            condicion: f.properties.condition,
+            fase_sucesional: f.properties.successionPhase,
+            serie: f.properties.seriesId,
+            anio_referencia: f.properties.referenceYear,
+            superficie_ha: Number(f.properties.areaHectares.toFixed(4)),
+            fuente: f.properties.sourceLabel,
+          },
+          geometry: f.geometry,
+        };
+      }),
     };
     const name = sanitizeFilename(
       `inegi_usyv_${inegiDataset.seriesId}_${studyArea.name || 'recorte'}`,
@@ -1205,7 +1235,13 @@ export function ExportProvider({ children }: { children: React.ReactNode }) {
     setSuccessMessage(
       `Polígonos INEGI USyV exportados en GeoJSON (${inegiVisibleFeatures.length} polígonos).`
     );
-  }, [inegiDataset, inegiVisibleFeatures, inegiSelectedSeries, studyArea.name]);
+  }, [
+    inegiDataset,
+    inegiVisibleFeatures,
+    inegiSelectedSeries,
+    inegiStats,
+    studyArea.name,
+  ]);
 
   const exportCsvDataset = useCallback(
     (kind: CsvExportKind) => {
@@ -1466,8 +1502,42 @@ export function ExportProvider({ children }: { children: React.ReactNode }) {
           ['Centroide Lat', studyArea.metrics ? Number(studyArea.metrics.centroid[0].toFixed(6)) : 'N/D'],
           ['Centroide Lng', studyArea.metrics ? Number(studyArea.metrics.centroid[1].toFixed(6)) : 'N/D'],
           ['Autor', mapConfig.author || 'No especificado'],
+          ...(inegiStats?.thematicCodeNote
+            ? [['Nota sobre claves temáticas (INEGI)', inegiStats.thematicCodeNote]]
+            : []),
         ],
       });
+
+      if (inegiStats && inegiStats.categories.length > 0) {
+        const includeClave = inegiStats.hasThematicCodes;
+        sheets.push({
+          name: 'INEGI_USyV',
+          headers: [
+            ...(includeClave ? ['Clave'] : []),
+            'Categoría',
+            'Condición',
+            'Fase sucesional',
+            'Polígonos',
+            'Superficie (ha)',
+            'Superficie (km²)',
+            'Porcentaje (%)',
+            'Serie INEGI',
+            'Año de referencia',
+          ],
+          rows: inegiStats.categories.map((c) => [
+            ...(includeClave ? [formatThematicCodeCell(c.code)] : []),
+            c.name,
+            c.condition,
+            c.successionPhase,
+            c.polygonCount,
+            Number(c.areaHectares.toFixed(4)),
+            Number(c.areaSqKm.toFixed(6)),
+            Number(c.percentage.toFixed(4)),
+            `Serie ${inegiStats.seriesId}`,
+            inegiStats.referenceYear,
+          ]),
+        });
+      }
 
       if (individualStats) {
         sheets.push({
@@ -1678,6 +1748,7 @@ export function ExportProvider({ children }: { children: React.ReactNode }) {
     startTask,
     studyArea,
     mapConfig.author,
+    inegiStats,
     individualStats,
     changeResult,
     spectralLayer,
@@ -1789,6 +1860,66 @@ export function ExportProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
+  // Dedicated AOI Scientific & Cartographic PDF Report snapshots (extensible across modules)
+  const availableAoiReportSnapshots = useMemo<AoiReportSnapshot[]>(() => {
+    const list: AoiReportSnapshot[] = [];
+
+    if (studyArea.feature && inegiDataset && inegiVisibleFeatures.length > 0) {
+      const inegiSnap = buildInegiAoiReportSnapshot({
+        studyArea,
+        dataset: inegiDataset,
+        features: inegiVisibleFeatures,
+        categoryViewMode: inegiViewMode,
+        homologationRules: inegiHomologationRules,
+      });
+      if (inegiSnap) list.push(inegiSnap);
+    }
+
+    if (
+      studyArea.feature &&
+      individualStats &&
+      individualStats.categories.length > 0
+    ) {
+      const matchedRaster =
+        snapshots.find((s) => s.label === individualStats.sourceLabel) ??
+        snapshots[0];
+      const rasterSnap = buildRasterStatsAoiReportSnapshot({
+        studyArea,
+        stats: individualStats,
+        rasterSnapshot: matchedRaster,
+      });
+      if (rasterSnap) list.push(rasterSnap);
+    }
+
+    return list;
+  }, [
+    studyArea,
+    inegiDataset,
+    inegiVisibleFeatures,
+    inegiViewMode,
+    inegiHomologationRules,
+    individualStats,
+    snapshots,
+  ]);
+
+  const hasValidAoiReportData = availableAoiReportSnapshots.length > 0;
+  const [isAoiReportModalOpen, setIsAoiReportModalOpen] = useState(false);
+  const [aoiReportPreferredModule, setAoiReportPreferredModule] =
+    useState<AoiReportModuleId | null>(null);
+
+  const openAoiReportModal = useCallback(
+    (preferredModule?: AoiReportModuleId) => {
+      if (availableAoiReportSnapshots.length === 0) return;
+      setAoiReportPreferredModule(preferredModule ?? null);
+      setIsAoiReportModalOpen(true);
+    },
+    [availableAoiReportSnapshots.length]
+  );
+
+  const closeAoiReportModal = useCallback(() => {
+    setIsAoiReportModalOpen(false);
+  }, []);
+
   const value: ExportContextValue = {
     mapLayerChoices,
     activeMapChoice,
@@ -1813,6 +1944,12 @@ export function ExportProvider({ children }: { children: React.ReactNode }) {
     chartInventory,
     availableCsvKinds,
     hasAnyTabularData,
+    availableAoiReportSnapshots,
+    hasValidAoiReportData,
+    isAoiReportModalOpen,
+    aoiReportPreferredModule,
+    openAoiReportModal,
+    closeAoiReportModal,
     exportCategoricalGeoTiff,
     exportSpectralGeoTiff,
     exportStudyAreaGeoJson,

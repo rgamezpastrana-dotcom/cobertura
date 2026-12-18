@@ -10,6 +10,7 @@ import { Header } from './components/layout/Header';
 import { ResultsPanel } from './components/layout/ResultsPanel';
 import { Sidebar } from './components/layout/Sidebar';
 import { GeoMap } from './components/map/GeoMap';
+import { AoiPdfReportModal } from './components/modules/AoiPdfReportModal';
 
 export default function App() {
   return (
@@ -33,6 +34,7 @@ export default function App() {
                         </section>
                         <ResultsPanel />
                       </main>
+                      <AoiPdfReportModal />
                     </div>
                   </ExportProvider>
                 </LandscapeProvider>

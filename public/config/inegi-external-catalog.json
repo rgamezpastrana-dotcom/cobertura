@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0",
+  "description": "Catálogo centralizado de fuentes vectoriales externas INEGI USyV 1:250 000 para GeoCOVER. Agregue en 'layers' únicamente direcciones HTTPS reales con soporte CORS (y HTTP Range para archivos .fgb). Mantenga vacío cuando no existan repositorios institucionales publicados.",
+  "exampleEntrySchema": {
+    "seriesId": "VII",
+    "entityName": "Veracruz de Ignacio de la Llave",
+    "entityClave": "30",
+    "url": "https://<servidor-real-con-cors>/usyv/S7/30_veracruz.fgb",
+    "format": "fgb",
+    "crs": "EPSG:4326",
+    "referenceDate": "2018",
+    "originalSource": "INEGI — Conjunto de Datos Vectoriales de Uso del Suelo y Vegetación Serie VII, escala 1:250 000",
+    "scale": "1:250 000",
+    "usageTerms": "Libre uso — Términos de Libre Uso de la Información del INEGI"
+  },
+  "layers": []
+}

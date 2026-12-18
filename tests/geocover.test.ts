@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   DEFAULT_HOMOLOGATION_RULES,
+  INEGI_ARCGIS_VECTOR_SOURCES,
   inferInegiConditionAndPhase,
   resolveGeneralizedGroup,
 } from '../src/config/inegiCatalog.ts';
+import { esriPolygonToGeoJson } from '../src/services/inegiArcgisRest.ts';
 import {
   buildDefaultCrossProductMappings,
   COMMON_CROSS_PRODUCT_CLASSES,
@@ -421,3 +423,99 @@ describe('GeoCOVER — 4. Recodificación de categorías y homologación', () =>
     assert.throws(() => validateHttpUrl('not-a-valid-url'));
   });
 });
+
+describe('GeoCOVER — 5. Acceso vectorial ArcGIS REST del INEGI (Módulo 2)', () => {
+  it('convierte rings Esri JSON (polígono con hueco y MultiPolygon) a GeoJSON válido RFC 7946', () => {
+    // Esri outer ring = horario (clockwise), hueco = antihorario (counterclockwise)
+    const outerCW = [
+      [-97.2, 18.8],
+      [-97.2, 18.9],
+      [-97.1, 18.9],
+      [-97.1, 18.8],
+      [-97.2, 18.8],
+    ];
+    const holeCCW = [
+      [-97.17, 18.83],
+      [-97.13, 18.83],
+      [-97.13, 18.87],
+      [-97.17, 18.87],
+      [-97.17, 18.83],
+    ];
+    const polyWithHole = esriPolygonToGeoJson({ rings: [outerCW, holeCCW] });
+    assert.ok(polyWithHole);
+    assert.equal(polyWithHole.type, 'Polygon');
+    assert.equal(polyWithHole.coordinates.length, 2, 'Debe conservar 1 anillo exterior y 1 hueco');
+
+    const secondOuterCW = [
+      [-97.05, 18.8],
+      [-97.05, 18.85],
+      [-97.0, 18.85],
+      [-97.0, 18.8],
+      [-97.05, 18.8],
+    ];
+    const multiPoly = esriPolygonToGeoJson({
+      rings: [outerCW, holeCCW, secondOuterCW],
+    });
+    assert.ok(multiPoly);
+    assert.equal(multiPoly.type, 'MultiPolygon');
+    assert.equal(multiPoly.coordinates.length, 2, 'Debe separar dos polígonos exteriores');
+    assert.equal(multiPoly.coordinates[0].length, 2, 'El hueco debe asignarse al shell envolvente');
+    assert.equal(multiPoly.coordinates[1].length, 1, 'El segundo shell no tiene huecos');
+  });
+
+  it('distingue correctamente claves oficiales INEGI VSA (arbórea) vs VSa (arbustiva) y campos DES_VEG/FASE_VS', () => {
+    const arborea = inferInegiConditionAndPhase(
+      'VEGETACIÓN SECUNDARIA ARBÓREA DE SELVA ALTA PERENNIFOLIA',
+      'VSA/SAP',
+      'Secundaria',
+      'Arbórea'
+    );
+    assert.equal(arborea.condition, 'Secundaria');
+    assert.equal(arborea.successionPhase, 'Arbórea (VSa)');
+
+    const arbustiva = inferInegiConditionAndPhase(
+      'VEGETACIÓN SECUNDARIA ARBUSTIVA DE SELVA ALTA PERENNIFOLIA',
+      'VSa/SAP',
+      'Secundaria',
+      'Arbustiva'
+    );
+    assert.equal(arbustiva.condition, 'Secundaria');
+    assert.equal(arbustiva.successionPhase, 'Arbustiva (VSs)');
+
+    // Incluso sin nombre explícito, respeta la convención INEGI de mayúscula/minúscula
+    const codeOnlyArbustiva = inferInegiConditionAndPhase('', 'VSa/BM');
+    assert.equal(codeOnlyArbustiva.successionPhase, 'Arbustiva (VSs)');
+
+    const agro = inferInegiConditionAndPhase(
+      'AGRICULTURA DE TEMPORAL SEMIPERMANENTE Y PERMANENTE',
+      'TSP',
+      'No aplica'
+    );
+    assert.equal(agro.condition, 'Uso antrópico');
+    assert.equal(agro.successionPhase, 'No aplica');
+  });
+
+  it('mantiene aislamiento estricto por serie con servicios independientes para Series I–VII', () => {
+    const allSeries = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'] as const;
+    const seenPrimaryUrls = new Set<string>();
+
+    for (const s of allSeries) {
+      const sources = INEGI_ARCGIS_VECTOR_SOURCES[s];
+      assert.ok(
+        sources.length >= 1,
+        `La Serie ${s} debe contar con al menos un servicio vectorial configurado`
+      );
+      assert.ok(
+        sources.every((src) => src.seriesId === s),
+        `La Serie ${s} no debe asignar servicios vectoriales de otras series`
+      );
+      const primaryUrl = sources[0].url;
+      assert.ok(
+        !seenPrimaryUrls.has(primaryUrl),
+        `La URL primaria de la Serie ${s} no debe repetirse en otra serie`
+      );
+      seenPrimaryUrls.add(primaryUrl);
+    }
+  });
+});
+

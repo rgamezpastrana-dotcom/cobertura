@@ -31,6 +31,8 @@ export function ExportResultsControls() {
     exportScientificReport,
     exportSessionXlsx,
     hasAnyTabularData,
+    hasValidAoiReportData,
+    openAoiReportModal,
   } = useExport();
 
   return (
@@ -102,6 +104,36 @@ export function ExportResultsControls() {
           </button>
         </div>
       )}
+
+      {/* Dedicated Scientific & Cartographic AOI PDF Report */}
+      <section className="space-y-2 border border-[#1B4332]/40 bg-[#F2F7F4] p-3">
+        <div>
+          <h3 className="font-display text-xs font-semibold text-[#1B4332]">
+            Informe científico y cartográfico del AOI (PDF)
+          </h3>
+          <p className="mt-0.5 text-[11px] leading-snug text-[#4B5D51]">
+            Genera un PDF académico con caracterización del AOI, mapa temático
+            recortado (150/300/600 dpi), gráficas vectoriales, tabla completa de
+            superficies, interpretación y metodología.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={!hasValidAoiReportData || progress.active}
+          onClick={() => openAoiReportModal()}
+          className="flex w-full items-center justify-center gap-1.5 bg-[#1B4332] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#2D6A4F] disabled:cursor-not-allowed disabled:bg-[#C6D2C9] disabled:text-[#5B6B60]"
+        >
+          <FileText className="h-3.5 w-3.5" />
+          <span>Generar informe PDF del AOI</span>
+        </button>
+        {!hasValidAoiReportData && (
+          <p className="text-[10px] leading-snug text-[#6C7D72]">
+            Ejecute un análisis espacial válido (ej. consulta vectorial INEGI
+            USyV en Módulo 2 o estadísticas territoriales en Módulo 5) para
+            habilitar el informe PDF del AOI.
+          </p>
+        )}
+      </section>
 
       {/* Section 1: Cartographic Map Layout Configuration */}
       <section className="space-y-3 border border-[#D6DFD8] bg-[#FAFBF9] p-3">
